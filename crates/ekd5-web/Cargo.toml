@@ -1,6 +1,6 @@
 [package]
 name = "ekd5-web"
-version = "1.0.9"
+version = "1.0.10"
 edition = "2021"
 description = "WASM 前端（JS 胶水位于 web/）"
 
