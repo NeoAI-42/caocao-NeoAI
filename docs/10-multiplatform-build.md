@@ -95,7 +95,7 @@ cd shell && npm ci
 #[macOS arm64] npx tauri build --target aarch64-apple-darwin --bundles app
 #[macOS x64] rustup target add x86_64-apple-darwin && npx tauri build --target x86_64-apple-darwin --bundles app
 #[Windows] npx tauri build --bundles nsis
-#[Android] npx tauri android init --ci --skip-targets-install && node scripts/platform/patch-android-signing.mjs && npx tauri android build --debug --apk --target aarch64 x86_64
+#[Android] npx tauri android init --ci --skip-targets-install && node scripts/platform/patch-android-signing.mjs && npx tauri android build --debug --apk --target aarch64
 #[iOS] npx tauri ios init --ci --skip-targets-install && npx tauri ios build --debug --target aarch64-sim --no-sign --ci
 ```
 
@@ -110,7 +110,7 @@ node scripts/platform/wait-smoke.mjs /tmp/smoke.json 90
 
 - 渲染 20 帧后上报：wasm、dataReady、nonblank（引擎帧缓冲非黑采样数）、storeOk、frames。无资料时 ok = storeOk 且允许 dataReady=false；有资料时要求 nonblank > 0。EKD5_REQUIRE_DATA=1 强制 dataReady=true && nonblank>0。
 - 后台/无窗口会话里 WebKit 定时器会被系统挂起，冒烟模式由 Rust 线程每 250ms 调用 webview.eval(__ekd5SmokePump()) 驱动帧；正常运行时仍用 requestAnimationFrame。
-- 编译期环境变量 EKD5_SMOKE_BUILD=1 仅用于移动端冒烟测试，启动后会写入结果并自动退出，不要用于分发 APK；Android 结果在应用数据目录 smoke-result.json（`adb shell run-as com.ekd5.remake cat smoke-result.json`）。分发包在 `shell/` 直接执行 `npx tauri android build --debug --apk --target aarch64 x86_64` 构建；init 后、build 前须执行 `node scripts/platform/patch-android-signing.mjs`，为 debug 签名同时开启 v1(JAR) 与 v2，否则只带 v2 签名的 APK 在 Android 7 以下或部分厂商安装器上会报“安装包未包含任何证书”。该脚本同时调用 `scripts/platform/patch-android-main.mjs`，把系统栏安全区（`window.Ekd5Android.getInsets`）与硬件返回键（先调页面 `__ekd5HandleBack` 关闭攻略/兵种浮层，再交还系统）写入生成的 MainActivity；`shell/src-tauri/gen/` 不进仓库，重新 init 后必须再次执行上述补丁脚本。
+- 编译期环境变量 EKD5_SMOKE_BUILD=1 仅用于移动端冒烟测试，启动后会写入结果并自动退出，不要用于分发 APK；Android 结果在应用数据目录 smoke-result.json（`adb shell run-as com.ekd5.remake cat smoke-result.json`）。分发包在 `shell/` 直接执行 `npx tauri android build --debug --apk --target aarch64` 构建；init 后、build 前须执行 `node scripts/platform/patch-android-signing.mjs`，为 debug 签名同时开启 v1(JAR)、v2 与 v3，否则只带 v2 签名的 APK 在 Android 7 以下或部分厂商安装器上会报“安装包未包含任何证书”。该脚本同时调用 `scripts/platform/patch-android-main.mjs`，把系统栏安全区（`window.Ekd5Android.getInsets`）与硬件返回键（先调页面 `__ekd5HandleBack` 关闭攻略/兵种浮层，再交还系统）写入生成的 MainActivity；`shell/src-tauri/gen/` 不进仓库，重新 init 后必须再次执行上述补丁脚本。
 - 浏览器层：cd shell && npm run smoke:web（Playwright + 系统 Chrome，验证 host.js/WASM/存档适配与帧循环）。
 
 本机（Apple Silicon）实测：资料包导入 303 个文件后冒烟通过（dataReady=true, nonblank=1924, storeOk=true），saves.json 原子落盘；Chrome 网页端带资料冒烟通过（nonblank=8515）。
@@ -148,7 +148,7 @@ node scripts/platform/wait-smoke.mjs /tmp/smoke.json 90
 - `电脑安装包/曹操传原版-高清重置-vX.Y.Z-苹果电脑（Apple芯片）安装包.dmg`
 - `电脑安装包/曹操传原版-高清重置-vX.Y.Z-苹果电脑（Intel芯片）安装包.dmg`
 - `电脑安装包/曹操传原版-高清重置-vX.Y.Z-Windows电脑安装包.exe`（Windows `npx tauri build --bundles nsis` 生成）
-- `手机安装包/曹操传原版-高清重置-vX.Y.Z-Android安装包.apk`（debug 签名；release 签名需配置 keystore）
+- `手机安装包/曹操传原版-高清重置-vX.Y.Z-Android.apk`（debug 签名；release 签名需配置 keystore）
 - `网页安装包/曹操传原版-高清重置-vX.Y.Z-网页版.zip`
 - `游戏源码/曹操传原版-高清重置-vX.Y.Z-源码.zip`
 - 根目录：`资源包（安装完游戏需要导入）.zip`、`先读我.txt`、`SHA256SUMS.txt`

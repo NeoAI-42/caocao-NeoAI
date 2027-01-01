@@ -172,17 +172,19 @@ if [ "$ANDROID_OK" = "1" ]; then
     if [ ! -d shell/src-tauri/gen/android ]; then (cd shell && npx tauri android init --ci --skip-targets-install); fi
     node scripts/platform/sync-android-icons.mjs
     node scripts/platform/patch-android-signing.mjs
-    (cd shell && npx tauri android build --debug --apk --target aarch64 x86_64)
+    # 发布给手机的 APK 只带 arm64-v8a：去掉 x86_64 的 150MB 调试库，APK 体积减半，降低厂商安装器解析/下载失败风险
+    (cd shell && npx tauri android build --debug --apk --target aarch64)
     APK="$(find shell/src-tauri/gen/android -name '*.apk' | head -1)"
     [ -n "$APK" ]
     unzip -l "$APK" | grep -q 'lib/arm64-v8a/libekd5_app_lib.so'
-    unzip -l "$APK" | grep -q 'lib/x86_64/libekd5_app_lib.so'
+    if unzip -l "$APK" | grep -q 'lib/x86_64/libekd5_app_lib.so'; then echo 'APK 仍包含 x86_64 库，体积异常' >&2; exit 1; fi
     SIG="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --min-sdk-version 23 "$APK" 2>&1)"
     echo "$SIG" | grep -q 'Verified using v1 scheme (JAR signing): true'
     echo "$SIG" | grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true'
+    echo "$SIG" | grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true'
     "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | head -3
     node scripts/platform/android-smoke.mjs --apk "$APK" --zip "$DATA_ZIP" --label android
-    cp "$APK" "$OUT_DIR/手机安装包/$NAME-Android安装包.apk"
+    cp "$APK" "$OUT_DIR/手机安装包/$NAME-Android.apk"
   ) > "$STAGE/android.log" 2>&1 &
   ANDROID_PID=$!
 else

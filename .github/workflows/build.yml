@@ -182,7 +182,7 @@ jobs:
           java-version: '17'
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --target aarch64-linux-android --target armv7-linux-androideabi --target i686-linux-android --target x86_64-linux-android
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android
           rustup default stable
       - uses: actions/download-artifact@v4
         with:
@@ -214,7 +214,7 @@ jobs:
           npx tauri android init --ci --skip-targets-install
           node ../scripts/platform/sync-android-icons.mjs
           node ../scripts/platform/patch-android-signing.mjs
-          npx tauri android build --debug --apk --target aarch64 x86_64
+          npx tauri android build --debug --apk --target aarch64
       - name: Verify APK
         run: |
           set -e
@@ -231,7 +231,7 @@ jobs:
           set -e
           APK="$(find shell/src-tauri/gen/android -name '*.apk' | head -1)"
           mkdir -p dists
-          cp "$APK" "dists/曹操传原版-高清重置-v${{ needs.core.outputs.version }}-Android安装包.apk"
+          cp "$APK" "dists/曹操传原版-高清重置-v${{ needs.core.outputs.version }}-Android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
