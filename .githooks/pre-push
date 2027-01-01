@@ -1,0 +1,16 @@
+#!/bin/sh
+# 推送 main 前自动运行核心功能基准，不通过则拒绝推送。
+# 安装：sh scripts/platform/setup-hooks.sh（或 scripts/setup.sh 会自动安装）
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main)
+      echo "== 推送 main 前执行核心基准门禁（premerge-ci.sh）"
+      if ! sh scripts/platform/premerge-ci.sh; then
+        echo "== 核心基准未通过，拒绝推送 main。" >&2
+        status=1
+      fi
+      ;;
+  esac
+done
+exit $status

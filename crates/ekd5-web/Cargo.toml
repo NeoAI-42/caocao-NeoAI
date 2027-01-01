@@ -1,0 +1,11 @@
+[package]
+name = "ekd5-web"
+version = "1.0.9"
+edition = "2021"
+description = "WASM 前端（JS 胶水位于 web/）"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ekd5 = { path = "../ekd5" }

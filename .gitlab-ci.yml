@@ -1,0 +1,232 @@
+stages:
+  - test
+  - build
+  - release
+
+variables:
+  CARGO_TERM_COLOR: always
+  RUSTUP_HOME: "$CI_PROJECT_DIR/.rustup"
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+core:
+  stage: test
+  tags: [saas-linux-medium-amd64]
+  image: node:22-bookworm
+  cache:
+    key: linux-cargo
+    paths:
+      - .cargo/registry/
+      - .cargo/git/
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl build-essential pkg-config >/dev/null
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - rustup target add wasm32-unknown-unknown
+    - npm ci --prefix shell
+    - cd shell && npx playwright install --with-deps chromium && cd ..
+  script:
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - cargo test --workspace --locked
+    - sh scripts/build-web.sh
+    - node scripts/platform/stage.mjs
+    - npm --prefix shell run smoke:web
+  artifacts:
+    paths:
+      - shell/dist
+    expire_in: 7 days
+
+macos:
+  stage: build
+  tags: [saas-macos-medium-m1]
+  needs:
+    - job: core
+      artifacts: true
+  before_script:
+    - export PATH="$CARGO_HOME/bin:/opt/homebrew/bin:$PATH"
+    - command -v cargo >/dev/null || (curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable)
+    - export PATH="$CARGO_HOME/bin:/opt/homebrew/bin:$PATH"
+    - command -v node >/dev/null || brew install node
+    - rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    - npm ci --prefix shell
+  script:
+    - export PATH="$CARGO_HOME/bin:/opt/homebrew/bin:$PATH"
+    - cd shell && npx tauri build --target universal-apple-darwin --bundles app && cd ..
+    - APP=shell/src-tauri/target/universal-apple-darwin/release/bundle/macos/ekd5.app
+    - lipo -archs "$APP/Contents/MacOS/ekd5-app" | tee /tmp/archs.txt
+    - grep -q arm64 /tmp/archs.txt && grep -q x86_64 /tmp/archs.txt
+    - rm -f /tmp/mac-smoke.json
+    - EKD5_SMOKE=1 EKD5_SMOKE_OUT=/tmp/mac-smoke.json "$APP/Contents/MacOS/ekd5-app" --smoke-test > /tmp/mac-smoke.log 2>&1 &
+    - PID=$!; node scripts/platform/wait-smoke.mjs /tmp/mac-smoke.json 90 || { cat /tmp/mac-smoke.log; kill $PID 2>/dev/null; exit 1; }; wait $PID || true
+    - if find "$APP" -type f | grep -iE '\.(e5|eex|wav|m4a|mp4)$'; then echo 'bundle contains original data'; exit 1; fi
+    - mkdir -p dists
+    - sh scripts/platform/make-dmg.sh "$APP" dists/ekd5-macos-universal.dmg ekd5
+    - ditto -c -k --keepParent "$APP" dists/ekd5-macos-universal.app.zip
+  artifacts:
+    paths:
+      - dists/
+    expire_in: 30 days
+
+windows:
+  stage: build
+  tags: [saas-windows-medium-amd64]
+  needs:
+    - job: core
+      artifacts: true
+  before_script:
+    - $ErrorActionPreference = 'Stop'
+    - $env:Path = "$env:CARGO_HOME\bin;$env:Path"
+    - if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Invoke-WebRequest -Uri https://win.rustup.rs/x86_64 -OutFile rustup-init.exe; .\rustup-init.exe -y --default-toolchain stable --profile minimal; $env:Path = "$env:CARGO_HOME\bin;$env:Path" }
+    - if (-not (Get-Command node -ErrorAction SilentlyContinue)) { choco install nodejs-lts -y --no-progress; $env:Path = 'C:\Program Files\nodejs;' + $env:Path }
+    - npm ci --prefix shell
+  script:
+    - Set-Location shell; npx tauri build --bundles nsis; Set-Location ..
+    - $exe = (Resolve-Path 'shell/src-tauri/target/release/ekd5-app.exe').Path
+    - $env:EKD5_SMOKE = '1'; $env:EKD5_SMOKE_OUT = "$PWD\windows-smoke.json"
+    - $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru
+    - node scripts/platform/wait-smoke.mjs windows-smoke.json 90
+    - if ($LASTEXITCODE -ne 0) { if (-not $p.HasExited) { $p.Kill() }; exit 1 }
+    - New-Item -ItemType Directory -Force -Path dists | Out-Null
+    - Copy-Item shell/src-tauri/target/release/bundle/nsis/*.exe dists/ekd5-windows-x64-setup.exe
+  artifacts:
+    paths:
+      - dists/
+    expire_in: 30 days
+
+android:
+  stage: build
+  tags: [saas-linux-medium-amd64]
+  image: node:22-bookworm
+  needs:
+    - job: core
+      artifacts: true
+  variables:
+    ANDROID_HOME: "$CI_PROJECT_DIR/.android-sdk"
+    ANDROID_SDK_ROOT: "$CI_PROJECT_DIR/.android-sdk"
+  cache:
+    key: android-sdk-35
+    paths:
+      - .android-sdk/
+  before_script:
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - apt-get update -qq && apt-get install -y -qq curl unzip openjdk-17-jdk-headless >/dev/null
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+    - |
+      if [ ! -d "$ANDROID_HOME/cmdline-tools/latest" ]; then
+        mkdir -p "$ANDROID_HOME/cmdline-tools"
+        curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+        unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+        mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+      fi
+      export JAVA_HOME=$(dirname $(dirname $(readlink -f $(which java))))
+      (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+      "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" >/dev/null
+      export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+      export ANDROID_NDK_HOME="$NDK_HOME"
+      export PATH="$ANDROID_HOME/platform-tools:$JAVA_HOME/bin:$PATH"
+    - npm ci --prefix shell
+  script:
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - echo "NDK_HOME=$NDK_HOME JAVA_HOME=$JAVA_HOME"
+    - cd shell && EKD5_SMOKE_BUILD=1 npx tauri android init --ci --skip-targets-install && node ../scripts/platform/sync-android-icons.mjs && node ../scripts/platform/patch-android-signing.mjs && EKD5_SMOKE_BUILD=1 npx tauri android build --debug --apk --target aarch64 x86_64 && cd ..
+    - APK=$(find shell/src-tauri/gen/android -name '*.apk' | head -1)
+    - mkdir -p dists && cp "$APK" dists/ekd5-android-debug.apk
+    - unzip -l dists/ekd5-android-debug.apk | grep -q 'lib/arm64-v8a/libekd5_app_lib.so'
+    - unzip -l dists/ekd5-android-debug.apk | grep -q 'lib/x86_64/libekd5_app_lib.so'
+    - SIG="$($ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose --min-sdk-version 23 dists/ekd5-android-debug.apk 2>&1)" && echo "$SIG" | grep -q 'Verified using v1 scheme (JAR signing): true' && echo "$SIG" | grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true'
+    - $ANDROID_HOME/build-tools/35.0.0/aapt dump badging dists/ekd5-android-debug.apk | head -3
+  artifacts:
+    paths:
+      - dists/
+    expire_in: 30 days
+
+ios:
+  stage: build
+  tags: [saas-macos-medium-m1]
+  needs:
+    - job: core
+      artifacts: true
+  before_script:
+    - export PATH="$CARGO_HOME/bin:/opt/homebrew/bin:$PATH"
+    - command -v cargo >/dev/null || (curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable)
+    - export PATH="$CARGO_HOME/bin:/opt/homebrew/bin:$PATH"
+    - command -v node >/dev/null || brew install node
+    - command -v pod >/dev/null || brew install cocoapods
+    - rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+    - npm ci --prefix shell
+  script:
+    - export PATH="$CARGO_HOME/bin:/opt/homebrew/bin:$PATH"
+    - xcodebuild -version
+    - cd shell && npx tauri ios init --ci --skip-targets-install && npx tauri ios build --debug --target aarch64-sim --no-sign --ci && cd ..
+    - APP=$(find shell/src-tauri/gen/apple -name '*.app' -path '*sim*' | head -1); [ -n "$APP" ] || APP=$(find shell/src-tauri/gen/apple -name '*.app' | head -1); echo "APP=$APP"
+    - UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; names=[x for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x.get("name","")]; print(names[0]["udid"] if names else "")'); echo "SIM=$UDID"; [ -n "$UDID" ]
+    - xcrun simctl boot "$UDID" || true
+    - xcrun simctl bootstatus "$UDID" -b
+    - xcrun simctl install "$UDID" "$APP"
+    - SIMCTL_CHILD_EKD5_SMOKE=1 xcrun simctl launch "$UDID" com.ekd5.remake
+    - |
+      rm -f /tmp/ios-smoke.json
+      for i in $(seq 1 60); do
+        CONT=$(xcrun simctl get_app_container "$UDID" com.ekd5.remake data 2>/dev/null || true)
+        if [ -n "$CONT" ]; then
+          F=$(find "$CONT" -name smoke-result.json 2>/dev/null | head -1)
+          if [ -n "$F" ]; then cp "$F" /tmp/ios-smoke.json; break; fi
+        fi
+        sleep 2
+      done
+      if [ ! -f /tmp/ios-smoke.json ]; then
+        echo 'no smoke result'; xcrun simctl spawn "$UDID" log show --last 2m --predicate 'process CONTAINS "ekd5"' 2>/dev/null | tail -40; exit 1;
+      fi
+    - node scripts/platform/wait-smoke.mjs /tmp/ios-smoke.json 5
+    - mkdir -p dists && ditto -c -k --keepParent "$APP" dists/ekd5-ios-simulator-app.zip
+  artifacts:
+    paths:
+      - dists/
+    expire_in: 30 days
+
+release:
+  stage: release
+  tags: [saas-linux-small-amd64]
+  image: alpine:3.20
+  rules:
+    - if: $CI_COMMIT_TAG
+  needs:
+    - job: macos
+      artifacts: true
+    - job: windows
+      artifacts: true
+    - job: android
+      artifacts: true
+    - job: ios
+      artifacts: true
+  script:
+    - apk add --no-cache coreutils >/dev/null
+    - cd dists && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+  artifacts:
+    paths:
+      - dists/
+    expire_in: 90 days
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: "ekd5 $CI_COMMIT_TAG"
+    description: |
+      多终端构建包（未签名；macOS 为 Intel+Apple Silicon 通用包；Android 为 debug 签名 APK；iOS 为模拟器包）。
+      原版游戏资料不包含在构建包内，首次启动请在应用内导入资料包（.zip 或文件夹）。
+    assets:
+      links:
+        - name: "macOS 通用 DMG"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_TAG/download?job=macos&path=dists/ekd5-macos-universal.dmg"
+        - name: "macOS 通用 APP.zip"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_TAG/download?job=macos&path=dists/ekd5-macos-universal.app.zip"
+        - name: "Windows x64 安装包"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_TAG/download?job=windows&path=dists/ekd5-windows-x64-setup.exe"
+        - name: "Android APK (debug)"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_TAG/download?job=android&path=dists/ekd5-android-debug.apk"
+        - name: "iOS 模拟器 APP.zip"
+          url: "$CI_PROJECT_URL/-/jobs/artifacts/$CI_COMMIT_TAG/download?job=ios&path=dists/ekd5-ios-simulator-app.zip"

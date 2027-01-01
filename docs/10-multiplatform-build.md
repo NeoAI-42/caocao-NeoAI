@@ -1,0 +1,158 @@
+# 10. 多终端构建、测试与验证
+
+除 Web/PWA 外，本项目通过 **Tauri 2 外壳** 复用同一份 WASM 引擎与 web/ 前端，产出 Windows、macOS（Intel + Apple Silicon 通用包）、Android、iOS 应用。
+
+## 10.1 分层与目录
+
+```
+crates/ekd5          纯 Rust 引擎（不依赖平台）
+crates/ekd5-web      WASM 导出（tick/frame/provide/missing/quick_save...）
+web/                 游戏前端；不依赖 Tauri
+  host.js            宿主适配层：浏览器走 fetch/localStorage，原生走 Tauri 命令
+  ekd5.js            只通过 host 接口访问资料与存档
+  portraits.js       读取清单和解码头像，随前端打包
+  fonts/             本地字体 NanumGothicCoding-Bold.ttf + OFL 许可（离线）
+shell/               Tauri 2 外壳（打包层）
+  src-tauri/          Rust 壳：资料读取/导入、原子存档、冒烟测试、窗口配置
+  dist/               打包时由 stage 脚本白名单生成（不提交、不含资料）
+  tests/web-smoke.mjs 浏览器层冒烟测试（Playwright；本机用 Chrome，CI 用自带 Chromium）
+scripts/platform/
+  stage.mjs           白名单组装 shell/dist，注入 BUILD_VER，扫描禁止的文件/软链
+  wait-smoke.mjs      等待并校验冒烟结果 JSON
+  local-ci.sh         本机自动化：cargo 测试、WASM、浏览器冒烟、macOS 通用包、Android APK
+.github/workflows/build.yml  GitHub Actions 自动构建与发布
+.gitlab-ci.yml       可选 GitLab CI 配置（本地开发不依赖）
+```
+
+依赖方向单向：shell → host.js 契约 → web/ → crates/ekd5-web → crates/ekd5。业务代码不出现 Tauri API；外壳不依赖引擎内部类型。换壳只改 shell/ 与 web/host.js 的原生实现。
+
+## 10.2 宿主命令（shell/src-tauri/src/lib.rs）
+
+| 命令 | 说明 |
+|---|---|
+| host_init | 返回资料是否就绪、存档 JSON 快照、平台、是否可选文件夹、是否冒烟模式 |
+| read_asset(name) | 按扁平文件名读取应用资料目录，返回原始二进制；拒绝路径分隔符、..、隐藏文件 |
+| store_save(json) | 整份存档 JSON 原子写入 saves.json（临时文件 + sync + rename） |
+| import_data_zip | 系统文件选择器选择 .zip / .7z → 解压到临时目录 → 递归查找游戏资料目录（支持平铺、任意层嵌套、整个游戏文件夹打包；忽略 __MACOSX/.DS_Store 等隐藏元数据）→ 校验必需文件（DATA.E5/FONT.E5/FACE.E5/IMSG.E5 且 ≥20 个文件；缺失时列出缺少的文件）→ 原子切换资料目录；限制条目数、单文件/总大小，拒绝符号链接/上跳路径/大小写重名。支持未加密与密码加密的 zip（ZipCrypto / AES-256）和 7z（AES-256，支持加密文件头/文件名）：加密包先自动尝试默认密码 neo-ai，失败后前端提示输入密码，已选文件路径暂存、可反复重试；密码不落盘、不写日志 |
+| import_data_dir | 桌面端选择资料文件夹导入（同样校验与原子切换） |
+| cancel_pending_import | 放弃等待输入密码的加密资料包，清除暂存的已选文件路径 |
+| smoke_report(ok, detail) | 写冒烟结果并退出 |
+| quit_app | 封面“马放南山”确认退出：`app.exit(0)` 直接结束进程（不依赖 `core:window:allow-close` 权限） |
+| client_log(msg) | 前端错误/日志回传（client.log） |
+
+头像包可随本地资料一起导入。原生读取白名单包含 hd/manifest.json 和 hd/ai/face/ 或 hd/face/ 下编号 0 至 227 的图片。
+
+资料存放位置：应用私有数据目录 <appDataDir>/data（macOS 为 ~/Library/Application Support/com.ekd5.remake/data），存档为 <appDataDir>/saves.json。网页端仍用 localStorage（键不变）。
+
+### 前端适配点（web/ekd5.js）
+
+- 资源：fetchFile / 音效 / BGM / 视频统一走 host.readAsset；原生视频用 Blob URL 并回收；缺失视频时正确调用 movie_done()（修复了原生端黑屏卡住的问题）。
+- 存档/设置/周目/同步设置：所有 localStorage 调用改为 host.store（浏览器 = localStorage，原生 = 内存表 + 串行原子落盘）。
+- 原生端关闭：Service Worker、version.txt 版本检查与自动刷新、安装到主屏幕引导、设置里的服务器同步入口与自动同步。
+- WASM 加载：instantiateStreaming 失败或 MIME 不是 application/wasm 时回退 arrayBuffer + instantiate。
+- 字体：index.html 不再请求 Google Fonts，改为本地 fonts/nanum-gothic-coding.css + TTF（OFL）。
+
+## 10.3 资料包（不含原版资料）
+
+仓库与构建产物都**不包含**原版 data/。首次启动显示“导入游戏资料”界面：
+
+1. 准备资料包：把原版 data/ 目录内容打包为 zip（根目录直接是 DATA.E5 等，或套一层/多层目录、把整个游戏文件夹打包均可，导入时会自动递归查找）：
+   (cd data && zip -q -r ../ekd5-data.zip . -x '.*')
+   当前资料约 160MB（303 个文件：E5/EEX/WAV 等），没有 m4a/mp4；如要音乐/过场视频，把 BGMxx.m4a、LOGO.mp4 等一并放入 zip 即可（可选）。
+   分享建议用 7z：AES-256 加密内容并加密文件头（文件名、大小都不可见，没密码看不到任何条目名）：
+   cargo run --release --manifest-path shell/src-tauri/Cargo.toml --example pack_data_7z -- data Data.7z <密码>
+   也可以用 AES-256 加密的 zip（zip 格式不加密文件名，条目名仍可见）：
+   cargo run --release --manifest-path shell/src-tauri/Cargo.toml --example pack_data_zip -- data ekd5-data-encrypted.zip <密码>
+2. 桌面端：点“选择资料包（.zip）”或“选择资料文件夹”；移动端：点“选择资料包（.zip）”使用系统文件选择器。
+3. 导入成功后自动重载进入游戏；失败会提示原因并保留旧资料。
+4. 加密资料包导入：默认先自动尝试密码 neo-ai，不对时界面弹出密码输入框；密码只用于本次导入，不保存。要隐藏文件名请用加密头部的 .7z（zip 格式本身不加密文件名）。
+5. 自动化/测试可用环境变量 EKD5_IMPORT_ZIP=/path/to/data.zip 在启动时静默导入（走同一套校验）；加密包可用 EKD5_IMPORT_ZIP_PASSWORD 指定密码（未设置时同样会尝试默认密码 neo-ai）。
+6. 安卓的系统文件选择器（SAF）返回 content:// URI，原生端先通过 tauri-plugin-fs 读取并复制到应用私有目录（<appDataDir>/.picked）再解压，导入结束/取消后删除；移动端不按扩展名过滤（部分机型系统 MimeTypeMap 不识别 .7z，会把文件置灰），由文件内容魔数校验格式。
+
+### 10.3.1 发布门禁与版本号
+
+- 版本号规则：统一 SemVer `X.Y.Z`，由 `scripts/platform/version.mjs` 同步 tauri.conf.json / package.json / package-lock.json / 各 Cargo.toml / Cargo.lock。在 `main` 分支运行 `sh scripts/platform/local-ci.sh` 正式构建前自动执行 `bump`（修订号 +1）；在非 `main` 分支（或设置 `EKD5_TEST_BUILD=1`）运行时按当前版本打测试包，不改版本号，产物名带 `-test-<分支>-<短哈希>`。GitHub tag 构建（`vX.Y.Z`）用 tag 版本执行 `set`；普通 CI 构建执行 `bump` 并以该版本构建。产物文件名带 `-vX.Y.Z-`。
+- 功能分支测试：在功能分支直接运行 `sh scripts/platform/local-ci.sh` 生成测试包，产物输出到 `dists/test/<版本目录>/`，验证通过后再合并到 `main`；`main` 分支运行的正式包输出到 `dists/<版本目录>/`。GitHub Actions 仍只在 `main` 与 `v*` 标签构建（PR 只跑核心测试），分支打包测试在本地进行。
+- `sh scripts/platform/local-ci.sh` 只有冒烟通过才把最终包写入版本目录（main 为 `dists/曹操传原版-高清重置-vX.Y.Z/`，分支测试包为 `dists/test/.../`）（先构建到暂存/临时目录，通过后再复制）：
+  - Web 包：解压最终 zip 后用 `package-e2e --mode web` 验证封面/开始/交互/存读档/存档导入导出（T1–T3c）。
+  - 桌面原生包（macOS/Windows）：先解压或静默安装最终包，再执行 `scripts/platform/smoke-app.sh`（Windows 用 `smoke-app.ps1`）：全新数据目录 + 导入资料包 → 进入游戏渲染 → 读取夹具存档 → 保存 → 再读取。
+  - Android：`scripts/platform/android-smoke.mjs` 在模拟器/设备上卸载重装 APK → 首次启动通过系统文件选择器导入资料包 → 重载后跑 `package-e2e --mode raw`（开始/交互/存读档/存档导入导出 T1–T3c）。
+- 测试资料：本地使用仓库 `data/`，或 `EKD5_DATA_ZIP=...zip`。
+- 资源包：`main` 上执行 `local-ci.sh` 正式构建时，自动生成非加密的 `资源包（安装完游戏需要导入）.zip`（无产品/版本前缀）：保留 `data/` 目录结构，包含 `data/hd/` 高清素材（manifest 与 228 张头像 WebP），排除 `hd_codex`、`hd_handoff`、`hd_ai_src`、`hd_ai_out`、`hd_preview`、`hd_src`、`codex_hd_test` 等临时/派生目录；压缩后校验 zip 可读、关键资料文件与高清 manifest 齐全，通过后写入版本目录根目录。
+- GitHub Actions 只负责构建并上传各平台构建包（不跑依赖原版资料的安装/导入/存读档冒烟，也不需要测试资料 Secret）；需要真实资料冒烟的完整门禁在本地 `local-ci.sh` 执行。
+- 测试隔离：原生端支持 `EKD5_APP_DATA_DIR` 覆盖应用数据目录（只建议测试/冒烟使用），`EKD5_SMOKE_SAVE` 提供夹具存档路径。
+
+## 10.4 本地构建
+
+前置：Rust（stable，含 wasm32-unknown-unknown 目标）、Node 22+。桌面端需对应系统工具链：macOS 需 Xcode/Command Line Tools；Windows 需 MSVC Build Tools + WebView2；Android 需 JDK 17 + Android SDK/NDK；iOS 需 macOS + Xcode + CocoaPods。
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+sh scripts/build-web.sh                 # 构建 WASM 到 web/ekd5_web.wasm
+node scripts/platform/stage.mjs         # 白名单组装 shell/dist（版本号可传 EKD5_VERSION）
+cd shell && npm ci
+#[macOS 本机架构] npx tauri build --bundles app
+#[macOS arm64] npx tauri build --target aarch64-apple-darwin --bundles app
+#[macOS x64] rustup target add x86_64-apple-darwin && npx tauri build --target x86_64-apple-darwin --bundles app
+#[Windows] npx tauri build --bundles nsis
+#[Android] npx tauri android init --ci --skip-targets-install && node scripts/platform/patch-android-signing.mjs && npx tauri android build --debug --apk --target aarch64 x86_64
+#[iOS] npx tauri ios init --ci --skip-targets-install && npx tauri ios build --debug --target aarch64-sim --no-sign --ci
+```
+
+build-web.sh 会创建 web/data 软链，而 stage.mjs 只按白名单复制文件并拒绝软链，确保资料不会被带进外壳产物。
+
+## 10.5 冒烟测试
+
+```sh
+EKD5_SMOKE=1 EKD5_SMOKE_OUT=/tmp/smoke.json <app-binary> --smoke-test
+node scripts/platform/wait-smoke.mjs /tmp/smoke.json 90
+```
+
+- 渲染 20 帧后上报：wasm、dataReady、nonblank（引擎帧缓冲非黑采样数）、storeOk、frames。无资料时 ok = storeOk 且允许 dataReady=false；有资料时要求 nonblank > 0。EKD5_REQUIRE_DATA=1 强制 dataReady=true && nonblank>0。
+- 后台/无窗口会话里 WebKit 定时器会被系统挂起，冒烟模式由 Rust 线程每 250ms 调用 webview.eval(__ekd5SmokePump()) 驱动帧；正常运行时仍用 requestAnimationFrame。
+- 编译期环境变量 EKD5_SMOKE_BUILD=1 仅用于移动端冒烟测试，启动后会写入结果并自动退出，不要用于分发 APK；Android 结果在应用数据目录 smoke-result.json（`adb shell run-as com.ekd5.remake cat smoke-result.json`）。分发包在 `shell/` 直接执行 `npx tauri android build --debug --apk --target aarch64 x86_64` 构建；init 后、build 前须执行 `node scripts/platform/patch-android-signing.mjs`，为 debug 签名同时开启 v1(JAR) 与 v2，否则只带 v2 签名的 APK 在 Android 7 以下或部分厂商安装器上会报“安装包未包含任何证书”。该脚本同时调用 `scripts/platform/patch-android-main.mjs`，把系统栏安全区（`window.Ekd5Android.getInsets`）与硬件返回键（先调页面 `__ekd5HandleBack` 关闭攻略/兵种浮层，再交还系统）写入生成的 MainActivity；`shell/src-tauri/gen/` 不进仓库，重新 init 后必须再次执行上述补丁脚本。
+- 浏览器层：cd shell && npm run smoke:web（Playwright + 系统 Chrome，验证 host.js/WASM/存档适配与帧循环）。
+
+本机（Apple Silicon）实测：资料包导入 303 个文件后冒烟通过（dataReady=true, nonblank=1924, storeOk=true），saves.json 原子落盘；Chrome 网页端带资料冒烟通过（nonblank=8515）。
+
+## 10.6 CI 与本地自动化
+
+本地自动化是主要验证方式：`sh scripts/platform/local-ci.sh` 依次运行 cargo 测试、全流程 AI 通关、WASM 构建、前端白名单组装、浏览器冒烟、打包端到端测试、前两关自动通关、macOS 通用包构建与冒烟；配置好 Android SDK/NDK/JDK 17 时还会构建 APK，产物输出到 `dists/`。
+
+仓库提供 `.github/workflows/build.yml` GitHub Actions 工作流：只对 `main` 分支推送、`v*` 标签推送或手动触发运行核心测试、构建 WASM/Web 与各平台安装包（PR 只跑核心测试），产物上传为 Actions artifact；推送 `v*` 标签时自动创建 GitHub Release 并附带 `SHA256SUMS.txt`。iOS 模拟器包为尽力构建，失败不会阻塞发布。功能分支的测试包在本地用 `sh scripts/platform/local-ci.sh` 构建（见 10.3.1），输出到 `dists/test/`。
+
+仓库另附 `.gitlab-ci.yml` 作为可选的 GitLab CI 配置（需要可用的 GitLab runner 才能运行），不启用 CI 也能完成全部本地构建与测试。CI 不需要原版资料；真实资料回归可用 `EKD5_IMPORT_ZIP` 与 `EKD5_REQUIRE_DATA=1` 运行。
+
+发布物当前均为未签名：macOS 未签名/未公证（首次需右键打开），Windows 未签名（SmartScreen 提示），Android 为 debug 签名（可侧载），iOS 仅模拟器包。
+
+## 10.7 已知限制 / 待办
+
+- 未配置代码签名与公证；商店上架前需补证书与合规材料。
+- Android/iOS 仅自动验证模拟器冒烟，真机触摸、音频解锁、切后台恢复需人工验收。
+- 资料导入尚无进度条与增量更新；原生端未实现云同步与存档导出/导入（网页端服务器同步仅浏览器可用）。
+- 可选媒体（BGM m4a、过场 mp4）需自行放入资料包；缺失时跳过继续，不会卡死。
+- iOS 构建需要装有完整 Xcode 的 Mac，或使用 .gitlab-ci.yml 里的 macOS runner；当前开发环境没有可用的 Xcode。
+
+## 10.8 2026-12-30 验证结果
+
+| 端 | 验证方式 | 结果 |
+|---|---|---|
+| macOS arm64（Apple Silicon 真机） | 通用包里 arm64 切片，导入 303 个资料文件，冒烟 | 通过：dataReady=true, nonblank=1924, storeOk=true |
+| macOS x86_64（Intel 真机） | 通用包 x86_64 切片，导入 303 个资料文件，冒烟 | 通过：dataReady=true, nonblank=2150, storeOk=true |
+| Windows x64 真机 | 最新代码在 Windows 上用 MSVC 编译，NSIS 安装包安装、导入资料包、冒烟 | 通过：dataReady=true, nonblank=1966, storeOk=true |
+| Android | 本机 JDK17+SDK/NDK 构建 debug APK（arm64-v8a + x86_64）；本机 Android 14 arm64 模拟器安装启动，冒烟（无资料） | 通过：wasm=true, storeOk=true, frames=60, platform=android |
+| iOS | Tauri iOS 工程与 CI 作业已配置；缺少完整 Xcode | 尚未构建，待具备完整 Xcode 的环境后产出 |
+
+本地产物（`dists/曹操传原版-高清重置-vX.Y.Z/`，不含原版资料）：
+
+- `电脑安装包/曹操传原版-高清重置-vX.Y.Z-苹果电脑（Apple芯片）安装包.dmg`
+- `电脑安装包/曹操传原版-高清重置-vX.Y.Z-苹果电脑（Intel芯片）安装包.dmg`
+- `电脑安装包/曹操传原版-高清重置-vX.Y.Z-Windows电脑安装包.exe`（Windows `npx tauri build --bundles nsis` 生成）
+- `手机安装包/曹操传原版-高清重置-vX.Y.Z-Android安装包.apk`（debug 签名；release 签名需配置 keystore）
+- `网页安装包/曹操传原版-高清重置-vX.Y.Z-网页版.zip`
+- `游戏源码/曹操传原版-高清重置-vX.Y.Z-源码.zip`
+- 根目录：`资源包（安装完游戏需要导入）.zip`、`先读我.txt`、`SHA256SUMS.txt`
+
+`local-ci.sh` 生成版本目录骨架和平台/资源包；源码包、`先读我.txt`、`SHA256SUMS.txt` 由发布打包步骤写入同一版本目录（源码放 `游戏源码/`，后两者放根目录）。
+
+本地自动化命令：`sh scripts/platform/local-ci.sh`（macOS 上构建/测试/打包；需要本机已安装 Android SDK/NDK 与 JDK17 时一并构建 APK）。Windows 上可直接执行 `cd shell && npx tauri build --bundles nsis` 并用 `--smoke-test` 冒烟。

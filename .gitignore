@@ -1,0 +1,47 @@
+# 原版游戏数据/派生文件 —— 受版权保护，禁止提交
+/re/out/
+/data/
+/orig/
+/orig-cd/
+/web/data
+/target/
+*.WAV
+*.wav
+*.png
+.DS_Store
+__pycache__/
+/web/ekd5_web.wasm
+/deploy/
+/sync-data/
+/LOCAL.md
+/.env.local
+/shell/node_modules/
+/shell/src-tauri/target/
+/shell/dist/
+/shell/src-tauri/gen/
+/shell/test-results/
+/dists/
+!/shell/src-tauri/icons/
+!/shell/src-tauri/icons/**
+!/web/icons/
+!/web/icons/*.png
+/backup/
+/design/
+/xiaohongshu/
+
+# 本地环境与密钥
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+
+# 本地测试/依赖符号链接
+/data
+/shell/node_modules
+
+/web/guide-data.js

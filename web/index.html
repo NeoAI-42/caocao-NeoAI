@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#231712">
+<meta name="app-version" content="1.0.9">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="曹操传原版-高清重置">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="fonts/nanum-gothic-coding.css">
+<title>曹操传原版-高清重置</title>
+<style>
+:root { --bar: 92px; --side: 58px; --btn-bg: transparent; --btn-bd: #927650; --fg: #e4cfac;
+  --shell-base: #231712; --shell-text: #e4cfac; --seal-red: #8c3927; --plate-ink: #352015;
+  --fame-history: #d99979; --fame-fantasy: #abc2ce;
+  --modal-gap: 12px;
+  --vw: 100vw; --vh: 100vh; --safe-top: 0px; --safe-right: 0px; --safe-bottom: 0px; --safe-left: 0px;
+  --safe-phys-left: env(safe-area-inset-left, 0px); --safe-phys-bottom: env(safe-area-inset-bottom, 0px); }
+@supports (height: 100dvh) { :root { --vh: 100dvh; } }
+html, body { margin: 0; height: 100%; background: #231712 url("ui/wood.jpg") center / cover no-repeat; color: var(--shell-text); overflow: hidden;
+  font-family: "Songti SC", "STSong", "SimSun", "Noto Serif SC", "Noto Serif CJK SC", "PingFang SC", "Microsoft YaHei", serif;
+  overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* 原生游戏手感：整页禁止选中文字·拖拽·长按菜单与点击高亮，鼠标不显示文本光标/手形（输入框保留输入光标） */
+html, body, body * { -webkit-user-select: none; -moz-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-user-drag: none; -webkit-tap-highlight-color: transparent; cursor: default !important; }
+body input, body textarea, body select { cursor: auto !important; }
+body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+  background: radial-gradient(ellipse at 50% 42%, rgba(0,0,0,0) 45%, rgba(0,0,0,.34) 100%); }
+#app { position: fixed; inset: 0; box-sizing: border-box; display: flex; align-items: center; justify-content: center; z-index: 1; padding: 0; }
+#stage { position: relative; flex-shrink: 0; background: #000; touch-action: none;
+  width: min(calc(var(--vw) - var(--bar) - var(--side)), calc(var(--vh) * 4 / 3));
+  height: min(var(--vh), calc((var(--vw) - var(--bar) - var(--side)) * 3 / 4)); overflow: hidden; }
+#screen { display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; image-rendering: auto; background: #000; touch-action: none; }
+#bar, #fame { box-sizing: border-box; }
+#bar { flex: 0 0 var(--bar); width: var(--bar); height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px;
+  background: #100c0b66; border-radius: 6px; --face: #26181480; --ink: #d7c19c; --line: #c9a57245; }
+#bar button, #bar #testBackBtn { position: relative; flex: none; width: 78px; height: 48px; padding: 0; border: 0; background: none; color: var(--ink);
+  font-family: inherit; font-size: 15px; font-weight: 600; letter-spacing: .5px; line-height: 1.05; white-space: nowrap; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; text-align: center; text-decoration: none; isolation: isolate;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent; text-shadow: 0 1px 2px #120d0b; }
+#bar button::before, #bar #testBackBtn::before { content: ""; position: absolute; inset: 3px 6px; z-index: -1; border-radius: 2px;
+  background: transparent; border: 1px solid transparent; box-shadow: inset 0 -1px var(--line); }
+@media (hover: hover) {
+  #bar button:hover:not(:disabled)::before, #bar #testBackBtn:hover::before { background: #644634; border-color: #a28258; }
+}
+#bar button.on::before { background: #673529; border-color: #bd8960; box-shadow: inset 0 -3px #e2b678; }
+#bar button:active:not(:disabled)::before, #bar #testBackBtn:active::before { transform: translateY(1px); background: #422d20; box-shadow: inset 0 2px 4px #120b08a8; }
+#bar button:focus-visible, #bar #testBackBtn:focus-visible { outline: 2px solid #ffe3a5; outline-offset: 2px; }
+#bar button:disabled { opacity: .63; cursor: default; }
+#bar #cancel { color: var(--ink); }
+#bar #fast { font-size: 13px; letter-spacing: 0; line-height: 1.12; }
+#bar #testBackBtn { display: none; font-size: 13px; letter-spacing: 0; }
+@media (pointer: fine) { #bar button, #bar #testBackBtn { width: 72px; height: 38px; font-size: 13px; } }
+#fame { flex: 0 0 var(--side); width: var(--side); height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  color: var(--fame-fantasy); letter-spacing: 1px; }
+#fameBox { width: 12px; height: 204px; position: relative; }
+#fameCv { position: absolute; left: 50%; top: 50%; width: 200px; height: 10px; transform: translate(-50%, -50%) rotate(-90deg);
+  image-rendering: pixelated; background: #221913; border: 1px solid #927653; box-sizing: border-box; }
+#fame.blink #fameCv { opacity: .45; }
+.fameLabel { display: flex; flex-direction: column; align-items: center; line-height: 1.15; font-size: 13px; font-weight: 700; white-space: nowrap; letter-spacing: 1px; }
+.fameLabel b { font-size: 16px; font-family: Georgia, "Times New Roman", serif; font-variant-numeric: tabular-nums; }
+#fameTop { color: var(--fame-fantasy); } #fameBot { color: var(--fame-history); }
+#movie { display: none; position: fixed; inset: 0; z-index: 10; width: 100%; height: 100%; background: #000; object-fit: contain; }
+#movie.on { display: block; }
+#status { pointer-events: none; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 15px; text-align: center;
+  background: rgba(35,23,18,.9); color: #f6e4bf; padding: 14px 20px; border-radius: 2px; border: 1px solid #927653; }
+#status.mini { left: auto; right: 10px; top: auto; bottom: 10px; transform: none; font-size: 12px; padding: 4px 10px; border-radius: 2px; opacity: .85; }
+#status:empty { display: none; }
+#rotate { display: none; position: fixed; inset: 0; z-index: 20; background: #231712;
+  flex-direction: column; align-items: center; justify-content: center; gap: 16px; text-align: center; font-size: 17px; }
+#soundHint { position: absolute; right: var(--safe-right); bottom: calc(var(--safe-bottom) + 10px); width: calc(var(--bar) - var(--safe-right)); padding: 0 6px; box-sizing: border-box; text-align: center; color: #c4a884;
+  font-size: 12px; line-height: 1.35; letter-spacing: 1px; white-space: normal; pointer-events: none; }
+/* 纵向布局：上方史实·幻想条与画面，下方按钮 */
+body.port #app { flex-direction: column; justify-content: center; gap: 12px; }
+body.port #stage { order: 0; width: var(--vw); height: min(calc(var(--vh) - 196px - var(--safe-top) - var(--safe-bottom)), calc(var(--vw) * .75)); }
+body.port #fame { padding: 0 var(--safe-right) 0 var(--safe-left); flex: 0 0 auto; order: -1; width: var(--vw); height: 22px; flex-direction: row; gap: 8px; }
+body.port #fameBox { width: 200px; height: 12px; }
+body.port #fameCv { transform: translate(-50%, -50%); }
+body.port .fameLabel { flex-direction: row; gap: 4px; font-size: 14px; }
+body.port #fameBot { order: 0; } body.port #fameBox { order: 1; } body.port #fameTop { order: 2; }
+body.port #bar { margin-left: calc(var(--safe-left) - var(--safe-right)); flex: 0 0 auto; order: 2; width: calc(var(--vw) - 24px - var(--safe-left) - var(--safe-right)); height: auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 0; box-sizing: border-box; }
+body.port #bar button, body.port #bar #testBackBtn { width: 100%; height: 54px; font-size: 15px; }
+body.port #soundHint { position: static; transform: none; order: 3; margin-top: 2px; width: auto; padding: 0; font-size: 13px; letter-spacing: 2px; white-space: nowrap; }
+/* 手机横屏等矮屏：右栏改为两列，避免按钮溢出 */
+body.compact #bar { display: grid; grid-template-columns: repeat(2, 68px); gap: 6px; align-content: center; justify-content: center; }
+body.compact #bar button, body.compact #bar #testBackBtn { width: 68px; height: min(46px, calc((var(--vh) - var(--safe-top) - var(--safe-bottom) - 24px) / 5)); font-size: 13px; letter-spacing: 0; }
+body.compact #fame { font-size: 12px; }
+body.compact .fameLabel { font-size: 11px; }
+body.compact .fameLabel b { font-size: 14px; }
+body:not(.port) #bar { padding: var(--safe-top) var(--safe-right) var(--safe-bottom) 0; }
+body:not(.port) #fame { padding: var(--safe-top) 0 var(--safe-bottom) var(--safe-left); }
+body:not(.port) #app { --bar: calc(92px + var(--safe-right)); --side: calc(58px + var(--safe-left)); }
+body.compact #app { --bar: calc(154px + var(--safe-right)); --side: calc(46px + var(--safe-left)); }
+body.port #app { padding: var(--safe-top) 0 var(--safe-bottom); }
+
+/* 手机无法锁定屏幕方向时（iPhone）将整个应用旋转 90 度适配 */
+body.rotcw #app, body.rotccw #app { inset: auto; width: 100vh; height: 100vw; top: 0; transform-origin: top left; box-sizing: border-box; }
+body.rotcw #app { left: 100vw; transform: rotate(90deg); }
+body.rotccw #app { left: 0; top: 100vh; transform: rotate(-90deg); }
+/* ---------- 弹窗与设置（旧纸 + 木牌风格） ---------- */
+.tog { font-family: inherit; font-size: 15px; padding: 10px 12px; border-radius: 2px; border: 1px solid #927650; background: rgba(255,248,230,.28); color: #39281a; font-weight: 700; text-align: left; cursor: pointer; }
+.tog:not(:disabled):hover { background: rgba(255,248,230,.58); border-color: #b08a55; }
+.tog:focus-visible { outline: 2px solid #8c3020; outline-offset: 2px; }
+.panelTitle { font-size: 20px; font-weight: 700; color: #4c2e1b; letter-spacing: 4px; text-align: center; padding-bottom: 8px; border-bottom: 1px solid #876b49; margin-bottom: 2px; flex: none; }
+.modal { display: none; position: fixed; inset: 0; z-index: 35; background: rgba(16,11,7,.62); align-items: center; justify-content: center; box-sizing: border-box; touch-action: auto;
+  padding: max(var(--modal-gap), env(safe-area-inset-top)) max(var(--modal-gap), env(safe-area-inset-right)) max(var(--modal-gap), env(safe-area-inset-bottom)) max(var(--modal-gap), env(safe-area-inset-left)); }
+#sndPanel { position: relative; width: min(540px, calc(100vw - 2 * var(--modal-gap))); max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); display: flex; flex-direction: column; gap: 14px;
+  padding: 22px 30px 18px; box-sizing: border-box; touch-action: auto; color: #39281a; font-family: inherit;
+  background: #d5bc91 url("ui/paper.jpg") center / cover; border: 1px solid #ad8b57; outline: 5px solid #2a1912;
+  box-shadow: 0 0 0 6px #7d6141, 0 10px 25px rgba(19,11,8,.47); }
+#sndMark { position: absolute; right: 14px; bottom: 4px; pointer-events: none; color: #39281a;
+  font-family: inherit; font-size: 11px; font-weight: 600; line-height: 1; letter-spacing: .06em; white-space: nowrap; }
+#sndPanel ::-webkit-scrollbar { width: 6px; } #sndPanel ::-webkit-scrollbar-thumb { background: #927650; border-radius: 3px; }
+.sndTitle { font: bold 26px "Songti SC", "STSong", "SimSun", "Noto Serif SC", serif; letter-spacing: 7px; text-align: center; margin: 0; color: #4c2e1b; flex: none; }
+#sndTabs { display: flex; border-bottom: 1px solid #876b49; flex: none; }
+#sndTabs button { flex: 1; background: none; border: 0; padding: 7px 0; font-family: inherit; font-size: 18px; letter-spacing: 3px; color: #5a3b25; cursor: pointer; }
+#sndTabs button:hover { background: rgba(165,122,73,.2); }
+#sndTabs button[aria-selected="true"] { color: #8c3020; box-shadow: inset 0 -3px #913928; font-weight: 700; }
+#sndTabs button:focus-visible { outline: 2px solid #763d20; outline-offset: -3px; }
+#sndBody { overflow-y: auto; min-height: 0; flex: 1 1 auto; padding: 0 2px 0 0; touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.sndRow { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: 62px; border-bottom: 1px solid rgba(136,108,71,.37); }
+.sndLabel { font-size: 17px; color: #39281a; flex: 1 1 110px; line-height: 1.5; padding: 6px 0; }
+.sndChoices { display: flex; flex: none; max-width: 100%; border: 1px solid #927650; background: rgba(255,248,230,.18); }
+.sndChoices button { min-width: 56px; min-height: 40px; padding: 4px 10px; background: none; border: 0; color: #39281a; font-family: inherit; font-size: 16px; cursor: pointer; white-space: nowrap; }
+.sndChoices button + button { border-left: 1px solid #927650; }
+.sndChoices button[aria-pressed="true"] { color: #fff0cd; background: #8c3927 url("ui/seal.jpg") center / cover; box-shadow: inset 0 0 0 1px #813523; }
+.sndChoices button:hover:not(:disabled):not([aria-pressed="true"]) { background: rgba(165,122,73,.22); }
+.sndChoices button:disabled { opacity: .42; cursor: default; }
+.sndChoices button:focus-visible { outline: 2px solid #763d20; outline-offset: -3px; }
+.sndAction { min-width: 96px; min-height: 40px; padding: 6px 14px; border: 1px solid #71301c; border-top-color: #a34c31; border-radius: 2px; color: #fff1d4;
+  font-family: inherit; font-size: 15px; letter-spacing: 1px; cursor: pointer; background: linear-gradient(rgba(255,220,180,.12), rgba(60,15,8,.18)), #8c3927 url("ui/seal.jpg") center / cover; }
+.sndAction:hover:not(:disabled) { filter: brightness(1.1); }
+.sndAction:active:not(:disabled) { transform: translateY(1px); }
+.sndAction:disabled { opacity: .45; cursor: default; }
+.sndAction:focus-visible { outline: 2px solid #fff4cf; outline-offset: 2px; }
+.sndHelp { font-size: 14px; line-height: 1.7; color: #634a32; padding: 10px 0 4px; white-space: normal; }
+.matStatus { font-size: 15px; font-weight: 600; color: #39281a; text-align: right; line-height: 1.45; padding: 6px 0; max-width: 100%; overflow-wrap: anywhere; }
+.matActions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.matActions .sndAction { flex: 1 1 130px; min-height: 42px; }
+.matProgress { display: none; margin-top: 12px; }
+.matBar { height: 12px; border: 1px solid #a98a5e; background: rgba(60,38,22,.18); overflow: hidden; }
+.matFill { height: 100%; width: 0%; background: #8c3927; transition: width .18s ease; }
+.matDetail { margin-top: 6px; min-height: 18px; font-size: 13px; line-height: 1.5; color: #634a32; word-break: break-all; }
+.matMsg { margin-top: 8px; min-height: 20px; font-size: 14px; font-weight: 600; line-height: 1.5; color: #634a32; white-space: pre-wrap; overflow-wrap: anywhere; }
+.matMsg.ok { color: #1f6b2a; }
+.matMsg.err { color: #8c3020; }
+.matHelp { font-size: 13px; line-height: 1.65; color: #634a32; padding: 8px 0 2px; white-space: pre-line; }
+@keyframes ekd5MatIndet { 0% { transform: translateX(-110%); } 100% { transform: translateX(340%); } }
+#sndClose { width: 112px; height: 42px; align-self: center; flex: none; border: 1px solid #71301c; border-top-color: #a34c31; border-radius: 2px; color: #fff1d4;
+  font-family: inherit; font-size: 16px; letter-spacing: 2px; cursor: pointer; background: linear-gradient(rgba(255,220,180,.12), rgba(60,15,8,.18)), #8c3927 url("ui/seal.jpg") center / cover; box-shadow: 0 1px 2px rgba(0,0,0,.4); }
+#sndClose:hover { filter: brightness(1.1); } #sndClose:active { transform: translateY(1px); } #sndClose:focus-visible { outline: 2px solid #fff4cf; outline-offset: 2px; }
+#exitPanel { width: min(400px, calc(100vw - 2 * var(--modal-gap))); max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); display: flex; flex-direction: column; gap: 14px; overflow-y: auto;
+  padding: 22px 30px 18px; box-sizing: border-box; touch-action: auto; color: #39281a; font-family: inherit;
+  background: #d5bc91 url("ui/paper.jpg") center / cover; border: 1px solid #ad8b57; outline: 5px solid #2a1912;
+  box-shadow: 0 0 0 6px #7d6141, 0 10px 25px rgba(19,11,8,.47); }
+#exitMessage { font-size: 17px; line-height: 1.7; text-align: center; padding: 4px 0 2px; }
+#exitActions { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
+#exitCancel, #exitConfirm { min-width: 112px; height: 42px; padding: 0 18px; border-radius: 2px; font-family: inherit; font-size: 16px; letter-spacing: 2px; cursor: pointer; }
+#exitCancel { border: 1px solid #927650; background: rgba(255,248,230,.28); color: #39281a; }
+#exitCancel:hover { background: rgba(255,248,230,.58); border-color: #b08a55; }
+#exitCancel:focus-visible { outline: 2px solid #8c3020; outline-offset: 2px; }
+#exitConfirm { border: 1px solid #71301c; border-top-color: #a34c31; color: #fff1d4;
+  background: linear-gradient(rgba(255,220,180,.12), rgba(60,15,8,.18)), #8c3927 url("ui/seal.jpg") center / cover; box-shadow: 0 1px 2px rgba(0,0,0,.4); }
+#exitConfirm:hover { filter: brightness(1.1); }
+#exitConfirm:active { transform: translateY(1px); }
+#exitConfirm:focus-visible { outline: 2px solid #fff4cf; outline-offset: 2px; }
+#slots { position: fixed; inset: 0; z-index: 45; background: rgba(16,11,7,.62); align-items: center; justify-content: center; box-sizing: border-box; touch-action: auto;
+  padding: max(var(--modal-gap), env(safe-area-inset-top)) max(var(--modal-gap), env(safe-area-inset-right)) max(var(--modal-gap), env(safe-area-inset-bottom)) max(var(--modal-gap), env(safe-area-inset-left)); }
+.slotBox, #syncPanel { background: #d5bc91 url("ui/paper.jpg") center / cover; color: #39281a; border: 1px solid #ad8b57; outline: 5px solid #2a1912;
+  box-shadow: 0 0 0 6px #7d6141, 0 10px 25px rgba(19,11,8,.47); border-radius: 0; padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; }
+.slotBox { width: min(460px, calc(100vw - 2 * var(--modal-gap))); max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); overflow: hidden; }
+#slots .slotBox { width: min(520px, calc(100vw - 2 * var(--modal-gap))); height: min(calc(var(--vh, 100vh) - 2 * var(--modal-gap)), 900px); }
+#slotList { display: flex; flex-direction: column; flex: 1 1 auto; gap: 6px; overflow-y: auto; min-height: 0; touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+#slotPager { display: flex; align-items: center; gap: 8px; }
+#slotPageSel { flex: 1 1 110px; min-width: 110px; min-height: 44px; padding: 8px 4px; border-radius: 2px; border: 1px solid #927650; background: rgba(255,248,230,.35); color: #39281a; font-family: inherit; font-size: 14px; text-align: center; display: flex; align-items: center; justify-content: center; box-sizing: border-box; }
+#slotPageSel:hover { background: rgba(255,248,230,.58); border-color: #b08a55; }
+#slotPageSel:focus-visible { outline: 2px solid #8c3020; outline-offset: 2px; }
+#slotExtra { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+#slotList .slot { display: block; width: 100%; box-sizing: border-box; flex: none; min-height: 51px; text-align: left; font-family: inherit; font-size: 14px; line-height: 1.32; padding: 8px 10px; border-radius: 2px; border: 1px solid #927650; background: rgba(255,248,230,.28); color: #39281a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.slot { text-align: left; font-family: inherit; font-size: 15px; padding: 10px 12px; border-radius: 2px; border: 1px solid #927650; background: rgba(255,248,230,.28); color: #39281a; overflow-wrap: anywhere; cursor: pointer; }
+.slot:not(:disabled):hover { background: rgba(255,248,230,.58); border-color: #b08a55; }
+.slot:focus-visible { outline: 2px solid #8c3020; outline-offset: 2px; }
+.slot b { display: inline-block; min-width: 34px; text-align: right; margin-right: 4px; color: #8c3020; }
+.slot small { display: block; opacity: .9; color: #634a32; font-size: 12px; margin-left: 38px; }
+#slotList .slot b { min-width: 28px; }
+#slotList .slot small { margin-left: 32px; font-size: 11.5px; line-height: 1.22; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slot:disabled { opacity: .55; cursor: default; }
+.slot.cloud { border-color: #8c3020; background: rgba(140,57,39,.1); }
+.slot.autoSlot { border-color: #8c3020; background: rgba(140,57,39,.08); }
+.slot .autoTag { color: #8c3020; font-weight: 700; margin-right: 2px; }
+.slotBox .panelTitle, #syncPanel .panelTitle { color: #4c2e1b; border-bottom-color: #876b49; }
+.slotBox .tog, #syncPanel .tog { background: rgba(255,248,230,.28); border: 1px solid #927650; color: #39281a; }
+.slotBox .slot.small { text-align: center; min-width: 44px; min-height: 44px; padding: 8px; font-size: 14px; }
+.slotEmpty { padding: 18px 8px; text-align: center; color: #634a32; font-size: 14px; }
+#syncOverlay { z-index: 55; }
+#syncPanel { width: min(440px, calc(100vw - 2 * var(--modal-gap))); max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); overflow: hidden; }
+#syncBody { display: flex; flex-direction: column; flex: 1 1 auto; gap: 8px; overflow-y: auto; min-height: 0; padding: 2px 2px 2px 0; touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+#syncStatus { font-size: 14px; line-height: 1.5; color: #39281a; }
+.syncHint { font-size: 13px; line-height: 1.55; color: #634a32; }
+.syncListTitle { font-size: 14px; color: #8c3020; margin-top: 2px; }
+#syncList { display: flex; flex-direction: column; gap: 6px; }
+#syncList .slot { flex: none; }
+#syncPanel #syncClose { flex: none; background: #8c3927; border-color: #71301c; color: #fff1d4; text-align: center; }
+.slot b.cloud { color: #8c3020; }
+#ioOverlay { z-index: 56; }
+#ioPanel { width: min(500px, calc(100vw - 2 * var(--modal-gap))); max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); overflow: hidden; box-sizing: border-box;
+  padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; color: #39281a;
+  background: #d5bc91 url("ui/paper.jpg") center / cover; border: 1px solid #ad8b57; outline: 5px solid #2a1912;
+  box-shadow: 0 0 0 6px #7d6141, 0 10px 25px rgba(19,11,8,.47); }
+#ioBody { display: flex; flex-direction: column; flex: 1 1 auto; gap: 10px; overflow-y: auto; min-height: 0; padding: 2px 2px 2px 0;
+  touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.ioSection { display: flex; flex-direction: column; gap: 6px; }
+.ioHeading { font-size: 15px; font-weight: 700; color: #8c3020; padding-bottom: 3px; border-bottom: 1px solid rgba(136,108,71,.37); }
+.ioList { display: flex; flex-direction: column; gap: 4px; max-height: min(32vh, 300px); overflow-y: auto; min-height: 0; touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.ioItem { display: flex; align-items: flex-start; gap: 8px; padding: 7px 8px; border: 1px solid #927650; background: rgba(255,248,230,.28); color: #39281a; font-size: 14px; line-height: 1.4; cursor: pointer; box-sizing: border-box; min-height: 42px; overflow-wrap: anywhere; }
+.ioItem input { width: 18px; height: 18px; flex: none; margin: 1px 0 0; accent-color: #8c3927; }
+.ioItem > span { flex: 1 1 auto; min-width: 0; }
+.ioItem small { display: block; font-size: 12px; color: #634a32; }
+.ioItem.autoItem { border-color: #8c3020; background: rgba(140,57,39,.09); }
+.ioItem .ioTag { color: #8c3020; font-weight: 700; }
+.ioActions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ioActions .tog { flex: 1 1 120px; min-height: 42px; padding: 8px 10px; font-family: inherit; font-size: 14px; cursor: pointer; }
+.ioModes { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: #39281a; }
+.ioModes label { display: flex; align-items: center; gap: 6px; min-height: 34px; cursor: pointer; }
+.ioModes input { width: 16px; height: 16px; flex: none; accent-color: #8c3927; }
+.ioEmpty { padding: 10px 6px; text-align: center; font-size: 13px; color: #634a32; }
+#ioMsg { font-size: 13px; line-height: 1.5; color: #8c3020; min-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#ioPanel #ioClose { flex: none; width: 112px; min-height: 42px; align-self: center; background: #8c3927; border: 1px solid #71301c; color: #fff1d4; font-family: inherit; text-align: center; cursor: pointer; }
+#ioPanel #ioClose:hover { filter: brightness(1.1); }
+#ioPanel #ioClose:focus-visible { outline: 2px solid #fff4cf; outline-offset: 2px; }
+.ioPrimary { background: #8c3927 !important; border-color: #71301c !important; color: #fff1d4 !important; }
+#saveWarn { display: none; position: fixed; left: 50%; top: 8px; transform: translateX(-50%); z-index: 65; background: rgba(120,25,25,.96); color: #fff; border: 1px solid #ff9a9a; border-radius: 2px; padding: 8px 14px; font-size: 13px; max-width: 92vw; text-align: center; box-sizing: border-box; }
+#installPanel { display: none; position: fixed; inset: 0; z-index: 60; background: rgba(16,11,7,.65); align-items: center; justify-content: center; touch-action: auto; box-sizing: border-box;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+.installBox { background: #d5bc91 url("ui/paper.jpg") center / cover; color: #39281a; border: 1px solid #ad8b57; outline: 5px solid #2a1912;
+  box-shadow: 0 0 0 6px #7d6141, 0 10px 25px rgba(19,11,8,.47); border-radius: 0; padding: 16px 18px; width: min(420px, calc(100vw - 2 * var(--modal-gap))); max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); overflow-y: auto; -webkit-overflow-scrolling: touch; font-size: 15px; line-height: 1.5; }
+.installTitle { font-size: 20px; font-weight: 700; color: #4c2e1b; letter-spacing: 3px; margin-bottom: 6px; }
+.installBody p { margin: 6px 0; } .installBody ol { margin: 6px 0; padding-left: 22px; } .installBody li { margin: 4px 0; }
+.installNote { font-size: 13px; color: #634a32; }
+.installIcon { display: inline-block; border: 1px solid #927650; border-radius: 2px; padding: 0 4px; font-size: 13px; }
+.installActions { display: flex; gap: 8px; margin-top: 12px; }
+.installBtn { flex: 1; font-family: inherit; font-size: 16px; padding: 12px; border-radius: 2px; border: 1px solid #927650; background: rgba(255,248,230,.28); color: #39281a; font-weight: 600; cursor: pointer; }
+.installBtn:not(:disabled):hover { filter: brightness(1.08); border-color: #b08a55; }
+.installBtn:focus-visible { outline: 2px solid #8c3020; outline-offset: 2px; }
+.installBtn.primary { background: #8c3927 url("ui/seal.jpg") center / cover; border-color: #71301c; color: #fff1d4; }
+.installArrow { position: fixed; font-size: 40px; color: #e0b060; animation: installBob 1s ease-in-out infinite; pointer-events: none; }
+.installArrow.bottom { left: 50%; bottom: 10px; transform: translateX(-50%); }
+.installArrow.top { right: 18px; top: 6px; }
+@keyframes installBob { 50% { translate: 0 8px; } }
+.installArrow.top { animation-name: installBobUp; } @keyframes installBobUp { 50% { translate: 0 -8px; } }
+#toast { background: rgba(35,23,18,.94) !important; border: 1px solid #927653 !important; color: #f6e4bf; border-radius: 2px !important; font-family: inherit; }
+#update { font-family: inherit; background: #8c3927 !important; border: 1px solid #71301c !important; border-radius: 2px !important; }
+#update:hover { filter: brightness(1.1); }
+#update:focus-visible { outline: 2px solid #fff4cf; outline-offset: 2px; }
+/* 触摸设备：设置控件命中高度至少 44px */
+@media (pointer: coarse) {
+  #sndTabs button { min-height: 44px; }
+  .sndChoices button { min-height: 44px; }
+  .sndAction { min-height: 44px; }
+  #sndClose { height: 44px; min-height: 44px; }
+  .ioActions .tog { min-height: 44px; }
+  #ioPanel #ioClose { min-height: 44px; }
+  .ioModes label { min-height: 44px; }
+}
+/* 窄屏设置面板：减少内边距，选项换行 */
+@media (max-width: 420px) {
+  #sndPanel { padding: 16px 14px 14px; gap: 10px; }
+  #exitPanel { padding: 16px 14px 14px; gap: 10px; }
+  #exitMessage { font-size: 16px; }
+  #exitCancel, #exitConfirm { min-width: 100px; font-size: 15px; }
+  .sndTitle { font-size: 23px; letter-spacing: 5px; }
+  #sndTabs button { font-size: 16px; letter-spacing: 1px; }
+  .sndRow { min-height: 54px; }
+  .sndLabel { font-size: 15px; }
+  .sndChoices { width: 100%; } .sndChoices button { flex: 1 1 0; min-width: 0; padding: 4px 2px; font-size: 14px; }
+  .sndAction { flex: 1 1 auto; }
+  #ioPanel { width: calc(100vw - 2 * var(--modal-gap)); padding: 10px; gap: 6px; max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); }
+  .ioList { max-height: min(28vh, 220px); }
+  .ioItem { font-size: 13px; padding: 6px; }
+  .ioActions .tog { flex: 1 1 45%; font-size: 13px; }
+}
+@media (max-width: 360px) {
+  .sndChoices button { font-size: 13px; padding: 4px 1px; }
+  .sndRow { gap: 6px; }
+}
+@media (max-height: 560px) {
+  #sndPanel { padding-top: 12px; padding-bottom: 12px; gap: 8px; }
+  #exitPanel { padding-top: 12px; padding-bottom: 12px; gap: 8px; }
+  .sndTitle { font-size: 21px; } .sndRow { min-height: 48px; } .sndLabel { font-size: 15px; padding: 4px 0; }
+  .sndChoices button { min-height: 34px; } .sndAction { min-height: 34px; padding: 4px 12px; } #sndClose { height: 34px; }
+  #ioPanel { padding: 10px; gap: 6px; max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); }
+  .ioList { max-height: min(28vh, 220px); }
+  .ioItem { min-height: 34px; padding: 4px 6px; font-size: 12.5px; }
+  .ioActions .tog { min-height: 36px; padding: 5px 8px; }
+  #ioPanel #ioClose { min-height: 36px; width: 100px; }
+}
+/* 封面随 #app 一起旋转，弹窗和更新提示仍位于上层 */
+#cover { position: absolute; inset: 0; z-index: 2; overflow: hidden; background: #261b12 url("ui/wood.jpg") center / cover;
+  display: flex; align-items: center; justify-content: space-evenly; }
+#cover[hidden] { display: none; }
+#coverArt, #cover::before { position: absolute; inset: 0; width: 100%; height: 100%; }
+#coverArt { object-fit: cover; }
+#cover::before { content: ""; z-index: 1; background: radial-gradient(ellipse, transparent 42%, #26140561);
+  pointer-events: none; }
+#cover nav { position: absolute; z-index: 2; right: 1.5%; top: 44%; transform: translateY(-50%); width: clamp(180px, 21%, 420px); display: grid; gap: clamp(6px, calc(var(--vh) * .028), 24px); }
+body.port #cover nav { right: calc(1.5% + var(--safe-right)); }
+body:not(.port) #cover nav { top: calc(var(--safe-top) + (100% - var(--safe-top) - var(--safe-bottom)) * .44); }
+#cover button { position: relative; isolation: isolate; border: none; background: none; padding: 0;
+  color: #ffe66a; font: bold clamp(20px, min(calc(var(--vw) * .033), calc(var(--vh) * .054)), 54px)/1.2
+    "STKaiti", "KaiTi", "Kaiti SC", "Songti SC", serif;
+  white-space: nowrap; letter-spacing: .12em; text-indent: .12em; cursor: pointer; min-height: 44px; height: min(calc(var(--vw) * .078), calc(var(--vh) * .17));
+  text-shadow: 1px 2px 0 #6b4210; }
+#cover button::before { content: ""; position: absolute; inset: 0; z-index: -1; background: #0c0a06;
+  clip-path: polygon(0 43%, 5% 38%, 2% 29%, 10% 27%, 6% 18%, 15% 21%, 19% 10%, 22% 17%, 33% 8%, 37% 15%, 44% 11%, 61% 15%, 66% 8%, 68% 14%, 85% 9%, 82% 14%, 95% 5%, 93% 18%, 98% 21%, 96% 30%, 100% 37%, 98% 57%, 100% 62%, 95% 73%, 96% 80%, 86% 81%, 88% 88%, 72% 85%, 70% 92%, 62% 85%, 45% 93%, 42% 88%, 30% 91%, 26% 82%, 15% 88%, 17% 82%, 4% 79%, 8% 69%, 0 65%, 4% 57%);
+  transform: rotate(-1deg); }
+#cover button:nth-child(even)::before { transform: scaleX(-1) rotate(-1deg); }
+#cover button:disabled { color: #a59d8d; text-shadow: none; cursor: default; }
+#cover button:enabled:is(:hover,:focus-visible) { color: #fff8b1; }
+#cover button:enabled:is(:hover,:focus-visible)::before { background: #702415; }
+#cover button:focus { outline: none; }
+#cover button:active { transform: translateY(2px); }
+body.compact #cover nav { gap: min(10px, calc(var(--vh) * .02)); }
+body.compact #cover button { height: min(calc(var(--vw) * .078), calc((var(--vh) - var(--safe-top) - var(--safe-bottom)) * .16)); min-height: 32px; }
+/* 快捷键/确认子页 */
+#screen:focus { outline: none; }
+#confirmOverlay { z-index: 58; }
+#confirmBox { width: min(420px, calc(100vw - 2 * var(--modal-gap))); }
+#confirmText { white-space: pre-line; font-size: 15px; line-height: 1.65; color: #39281a; padding: 4px 2px 10px; word-break: break-word; overflow-y: auto; min-height: 0; flex: 0 1 auto; }
+#confirmActions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+#confirmActions .slot { min-width: 96px; min-height: 42px; text-align: center; }
+#keysOverlay { z-index: 57; }
+#keysBox { width: min(540px, calc(100vw - 2 * var(--modal-gap))); }
+#keysBody { display: flex; flex-direction: column; flex: 1 1 auto; gap: 4px; overflow-y: auto; min-height: 0; max-height: none; padding: 2px 2px 2px 0; touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.keysGroup { font-size: 14px; font-weight: 700; color: #8c3020; padding: 8px 2px 3px; border-bottom: 1px solid rgba(136,108,71,.37); }
+.keysRow { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; text-align: left; font-family: inherit; font-size: 15px; padding: 9px 10px; border-radius: 2px; border: 1px solid #927650; background: rgba(255,248,230,.28); color: #39281a; cursor: pointer; }
+.keysRow:hover { background: rgba(255,248,230,.58); border-color: #b08a55; }
+.keysRow .keysName { flex: 1 1 auto; }
+.keysRow .keysVal { flex: 0 0 auto; min-width: 110px; text-align: center; font-weight: 700; color: #8c3020; overflow-wrap: anywhere; }
+.keysRow .keysEdit { flex: none; font-size: 13px; padding: 3px 9px; border: 1px solid #927650; border-radius: 2px; background: rgba(255,248,230,.35); }
+.keysRow.capturing { background: rgba(140,57,39,.14); border-color: #8c3020; }
+#keysMsg { min-height: 20px; font-size: 13px; line-height: 1.5; color: #8c3020; text-align: center; }
+#keysActions { display: flex; gap: 10px; justify-content: center; }
+/* 小屏（窄或矮）：统一缩小弹窗留白、标题、列表行与按钮，提高可视内容量 */
+@media (max-width: 480px), (max-height: 560px) {
+  :root { --modal-gap: 6px; }
+  .panelTitle { font-size: 16px; letter-spacing: 2px; padding-bottom: 4px; margin-bottom: 0; }
+  .slotBox, #syncPanel { padding: 10px 10px; gap: 6px; }
+  #slotPager { gap: 4px; }
+  #slotPageSel { min-height: 34px; padding: 4px; font-size: 12px; min-width: 84px; }
+  .slotBox .slot.small { min-width: 36px; min-height: 34px; padding: 4px 8px; font-size: 12.5px; }
+  #slotList { gap: 4px; }
+  #slotList .slot { min-height: 44px; padding: 5px 8px; font-size: 13px; line-height: 1.28; }
+  #slotList .slot b { min-width: 26px; }
+  #slotList .slot small { margin-left: 30px; font-size: 11px; line-height: 1.2; }
+  #slotExtra { gap: 4px; }
+  #slotExtra .slot.small { flex: 1 1 0; }
+  #syncBody { gap: 5px; }
+  #syncPanel #syncClose { min-height: 34px; }
+  #ioPanel { width: calc(100vw - 2 * var(--modal-gap)); padding: 10px; gap: 5px; }
+  .ioList { max-height: min(28vh, 220px); }
+  .ioItem { min-height: 34px; padding: 4px 6px; font-size: 12.5px; }
+  .ioActions .tog { min-height: 34px; padding: 5px 8px; font-size: 12.5px; }
+  #ioPanel #ioClose { min-height: 34px; width: 96px; }
+  .ioModes label { min-height: 30px; font-size: 12px; }
+  #keysBody { gap: 2px; }
+  .keysGroup { font-size: 12px; padding: 6px 2px 2px; }
+  .keysRow { font-size: 13px; padding: 6px 8px; gap: 6px; }
+  .keysRow .keysVal { min-width: 76px; }
+  .keysRow .keysEdit { font-size: 12px; padding: 2px 6px; }
+  #keysActions .slot.small { min-height: 34px; padding: 4px 8px; }
+  #keysMsg { min-height: 16px; font-size: 12px; }
+  #confirmText { font-size: 13.5px; line-height: 1.5; padding: 2px 2px 6px; }
+  #confirmActions .slot { min-width: 80px; min-height: 34px; padding: 5px 8px; font-size: 13px; }
+  #exitPanel { padding: 12px; gap: 8px; }
+  #exitMessage { font-size: 14px; line-height: 1.5; }
+  #exitCancel, #exitConfirm { min-height: 34px; height: 34px; font-size: 13.5px; }
+  .installBox { padding: 12px; font-size: 13.5px; }
+  .installTitle { font-size: 17px; margin-bottom: 4px; }
+  .installActions { margin-top: 8px; }
+  .installBtn { font-size: 14px; padding: 9px; }
+  #sndPanel { padding: 12px; gap: 8px; }
+  .sndTitle { font-size: 20px; letter-spacing: 4px; }
+  #sndTabs button { min-height: 34px; font-size: 15px; letter-spacing: 1px; padding: 4px 0; }
+  .sndRow { min-height: 44px; }
+  .sndLabel { font-size: 14px; padding: 3px 0; }
+  .sndChoices button { min-height: 32px; font-size: 13px; padding: 3px 7px; }
+  .sndAction { min-height: 32px; font-size: 13px; padding: 4px 10px; }
+  #sndClose { height: 34px; min-height: 34px; font-size: 14px; }
+  .sndHelp { font-size: 12.5px; line-height: 1.55; padding: 6px 0 2px; }
+  .matStatus { font-size: 13.5px; padding: 4px 0; }
+  .matActions { gap: 6px; margin-top: 8px; }
+  .matActions .sndAction { min-height: 36px; font-size: 13px; padding: 4px 10px; }
+  .matDetail, .matHelp { font-size: 12px; line-height: 1.5; }
+}
+@media (max-height: 400px) {
+  .slotBox, #syncPanel { padding: 8px; gap: 4px; }
+  .panelTitle { font-size: 14px; letter-spacing: 1px; padding-bottom: 2px; }
+  #slotPageSel, .slotBox .slot.small { min-height: 30px; padding: 2px 6px; font-size: 12px; }
+  #slotList .slot { min-height: 40px; padding: 4px 6px; font-size: 12px; }
+  #slotList .slot small { font-size: 10px; line-height: 1.1; }
+}
+
+</style>
+
+</head>
+<body>
+<div id="app">
+  <div id="fame"><span id="fameTop" class="fameLabel"><span>幻想</span><b id="fameTopN">-</b></span><div id="fameBox"><canvas id="fameCv" width="200" height="8"></canvas></div><span id="fameBot" class="fameLabel"><b id="fameBotN">-</b><span>史实</span></span></div>
+<div id="safeProbe" style="position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"></div>
+  <div id="stage"><canvas id="screen" width="640" height="480"></canvas>
+    <section id="cover" aria-label="三国志曹操传" hidden>
+      <canvas id="coverArt" width="640" height="400" aria-hidden="true"></canvas>
+      <nav aria-label="主菜单">
+        <button id="coverStart">刀兵初现</button>
+        <button id="coverLoad">烽烟再起</button>
+        <button id="coverSettings">沙场点兵</button>
+        <button id="coverExit">马放南山</button>
+      </nav>
+    </section>
+  </div>
+  <div id="bar">
+    <button id="fast">按住快进<br>×1</button>
+    <button id="menu">菜单</button>
+    <button id="save">保存</button>
+    <button id="load">读取</button>
+    <button id="map">地图</button>
+    <button id="snd">设置</button>
+    <button id="cancel">取消</button>
+    <button id="guide">攻略</button>
+    <a id="testBackBtn" href="test.html" style="display:none">🗺️<br>战场</a>
+  </div>
+
+<video id="movie" playsinline preload="none"></video>
+<div id="soundHint">点击画面开启声音</div>
+<div id="toast" style="display:none;position:fixed;left:50%;top:18%;transform:translateX(-50%);background:rgba(0,0,0,.8);border:1px solid rgba(255,255,255,.3);padding:10px 16px;border-radius:10px;font-size:15px;z-index:70;pointer-events:none"></div>
+<div id="saveWarn"></div>
+<button id="update" style="display:none;position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:40;background:#8a5a2b;color:#fff;border:1px solid #c08040;border-radius:10px;padding:10px 16px;font-size:15px">有新版本 — 点击刷新</button>
+<div id="sndOverlay" class="modal" role="presentation"><div id="sndPanel" role="dialog" aria-modal="true" aria-labelledby="sndTitle">
+  <div class="sndTitle" id="sndTitle">设置</div>
+  <div id="sndTabs" role="tablist" aria-label="设置分类"></div>
+  <div id="sndBody" role="tabpanel"></div>
+  <button id="sndClose" type="button">关闭</button>
+  <div id="sndMark" aria-hidden="true">Neo-v<span id="sndMarkVer"></span></div>
+</div></div>
+<div id="exitOverlay" class="modal" role="presentation"><div id="exitPanel" role="dialog" aria-modal="true" aria-labelledby="exitTitle">
+  <div class="sndTitle" id="exitTitle">退出游戏</div>
+  <div id="exitMessage">确定要退出游戏吗？</div>
+  <div id="exitActions">
+    <button id="exitCancel" type="button">取消</button>
+    <button id="exitConfirm" type="button">确定退出</button>
+  </div>
+</div></div>
+<div id="slots" style="display:none"><div class="slotBox">
+  <div id="slotTitle" class="panelTitle"></div>
+  <div id="slotPager">
+    <button id="slotPrev" class="slot small" type="button" aria-label="上一页">◀</button>
+    <span id="slotPageSel" aria-label="页码"></span>
+    <button id="slotNext" class="slot small" type="button" aria-label="下一页">▶</button>
+  </div>
+  <div id="slotList"></div>
+  <div id="slotExtra"></div>
+</div></div>
+<div id="syncOverlay" class="modal"><div id="syncPanel">
+  <div class="panelTitle">服务器同步</div>
+  <div id="syncBody">
+    <div id="syncStatus"></div>
+    <button id="syncUpload" class="tog">⬆️ 上传到服务器（备份本机存档）</button>
+    <button id="syncDownload" class="tog">⬇️ 从服务器同步到本地</button>
+    <button id="syncAuto" class="tog">自动同步到服务器：关</button>
+    <div class="syncHint">自动同步默认关闭。开启后每 1 分钟检查一次，只有存档有变化时才会上传；没有变化就跳过。从服务器同步会覆盖本地存档，覆盖前会先把本机存档上传一份备份，并弹出确认。</div>
+    <div class="syncListTitle">服务器存档（点击可同步到本地）</div>
+    <div id="syncList"></div>
+  </div>
+  <button id="syncClose" class="tog">关闭</button>
+</div></div>
+<div id="ioOverlay" class="modal" role="presentation"><div id="ioPanel" role="dialog" aria-modal="true" aria-labelledby="ioTitle">
+  <div class="panelTitle" id="ioTitle">导入/导出</div>
+  <div id="ioBody">
+    <div class="ioSection">
+      <div class="ioHeading">导出存档</div>
+      <div id="ioList" class="ioList"></div>
+      <div class="ioActions">
+        <button id="ioExportSel" class="tog" type="button">导出所选</button>
+        <button id="ioExportAll" class="tog" type="button">导出全部</button>
+      </div>
+    </div>
+    <div class="ioSection">
+      <div class="ioHeading">导入存档</div>
+      <div class="syncHint">支持本应用导出的 .json / .zip，也可一次选择多个文件；旧服务器的存档包也能导入。</div>
+      <div class="ioActions">
+        <button id="ioPick" class="tog" type="button">选择文件…</button>
+        <button id="ioImportBtn" class="tog ioPrimary" type="button" style="display:none">开始导入</button>
+      </div>
+      <div id="ioImport" style="display:none">
+        <div class="ioModes" id="ioModes">
+          <label><input type="radio" name="ioMode" value="free" checked> 导入到空闲槽位（推荐）</label>
+          <label><input type="radio" name="ioMode" value="orig"> 按原槽位导入（会覆盖同号存档）</label>
+        </div>
+        <div id="ioPreview" class="ioList"></div>
+      </div>
+    </div>
+  </div>
+  <div id="ioMsg"></div>
+  <button id="ioClose" class="tog" type="button">关闭</button>
+</div></div>
+<div id="keysOverlay" class="modal" role="presentation"><div id="keysBox" class="slotBox" role="dialog" aria-modal="true" aria-label="快捷键设置">
+  <div class="panelTitle">快捷键设置</div>
+  <div id="keysBody"></div>
+  <div id="keysMsg" aria-live="polite"></div>
+  <div id="keysActions">
+    <button id="keysReset" class="slot small" type="button">恢复默认</button>
+    <button id="keysClose" class="slot small" type="button">返回</button>
+  </div>
+</div></div>
+<div id="confirmOverlay" class="modal" role="presentation"><div id="confirmBox" class="slotBox" role="dialog" aria-modal="true" aria-labelledby="confirmText">
+  <div id="confirmText"></div>
+  <div id="confirmActions">
+    <button id="confirmCancel" class="slot" type="button">取消</button>
+    <button id="confirmOk" class="slot" type="button">确定</button>
+  </div>
+</div></div>
+<div id="status" class="mini">加载中…</div>
+</div>
+<script src="materials.js"></script>
+<script src="host.js"></script>
+<script src="install.js"></script>
+<script src="saveio.js"></script>
+<script src="portraits.js"></script>
+<script src="guide.js"></script>
+<script src="ekd5.js"></script>
+</body>
+</html>

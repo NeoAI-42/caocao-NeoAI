@@ -1,0 +1,25 @@
+[package]
+name = "ekd5-app"
+version = "1.0.9"
+edition = "2021"
+description = "曹操传原版-高清重置 多终端外壳"
+authors = ["neo-ai"]
+
+[lib]
+name = "ekd5_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }
+sevenz-rust2 = "0.30"
+tokio = { version = "1", features = ["sync"] }
+
+[workspace]

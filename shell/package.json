@@ -1,0 +1,16 @@
+{
+  "name": "ekd5-shell",
+  "private": true,
+  "version": "1.0.9",
+  "scripts": {
+    "tauri": "tauri",
+    "build:web": "node ../scripts/platform/stage.mjs",
+    "build": "node ../scripts/platform/stage.mjs && tauri build",
+    "smoke:web": "node tests/web-smoke.mjs",
+    "test:package": "node tests/package-e2e.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "playwright": "1.56.1"
+  }
+}
