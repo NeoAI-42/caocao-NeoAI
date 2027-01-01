@@ -1005,7 +1005,10 @@ for pid in sorted(pids):
     if os.path.exists(src):
         dst = FACE_TMP + '/%d.jpg' % pid
         if not os.path.exists(dst):
-            subprocess.run(['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', '160', src, '--out', dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                subprocess.run(['sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', '160', src, '--out', dst], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass  # 非 macOS 没有 sips：跳过头像缩放
         if os.path.exists(dst):
             icon = 'data:image/jpeg;base64,' + base64.b64encode(open(dst, 'rb').read()).decode()
 

@@ -6,6 +6,9 @@
 > **[强制 — 合入 main 前核心基准门禁]**
 > 推送到 `main` 前必须通过 `sh scripts/platform/premerge-ci.sh`（需要本地 `data/`）：Rust 单元测试 + Web 构建 + 核心功能 E2E（封面与默认左右操作区、开始游戏、设置切换/持久化、旧版存档基准 fixture 读取、保存到空槽与读档还原）。仓库 `.githooks/pre-push` 会自动拦截推送到 `main`；新环境运行 `sh scripts/setup.sh` 或 `sh scripts/platform/install-hooks.sh` 安装。不要绕过门禁。
 
+> **[强制 — Windows 优先构建/验证]**
+> 本机内存紧张：凡能在 Windows 构建机上执行的构建、测试、打包与冒烟，一律优先在 Windows 上执行；Windows 连不上才回退本机（macOS/iOS 打包只能在 macOS 本机）。统一入口 `node scripts/platform/win-remote.mjs <任务>`（任务：`doctor | test | web | stage | smoke | e2e | camp | play | play-all | gate | package | ci`）；本机配置放仓库根目录 `.env.local`（`EKD5_WIN_HOST`：Windows 构建机 ssh 主机别名候选，逗号分隔；`EKD5_WIN_DIR`：远端工作目录；不进 Git）。未配置或全部不可达时自动回退本机执行同一任务；`EKD5_LOCAL=1` 可强制本机。`sh scripts/platform/premerge-ci.sh` 已接入该规则（能连上 Windows 时整套门禁在 Windows 执行）；Windows 安装包用 `node scripts/platform/win-remote.mjs package`（NSIS 打包 + `smoke-app.ps1` 原生冒烟，完成后把 `dists/` 取回本机）；`ci` 是门禁 + 全流程通关 + Windows 打包。远端脚本见 `scripts/platform/win-ci.mjs`。
+
 原始文件：`orig/<原版韩文目录名>`（分析 `EKD5.EXE`）。原始数据及派生文件禁止提交到公开仓库（`data/`、`re/out/`、`orig/`、`orig-cd/`、`deploy/`、`LOCAL.md` 已 gitignore，仅保存在本地）。
 提交身份：沿用仓库已配置的提交作者身份。
 

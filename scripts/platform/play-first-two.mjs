@@ -12,7 +12,7 @@ for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
   if (a.startsWith('--')) { const k = a.slice(2); args[k] = process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[++i] : '1'; }
 }
-const bin = path.resolve(args.bin || path.join(root, 'target/release/ekd5'));
+const bin = path.resolve(args.bin || path.join(root, 'target/release/ekd5' + (process.platform === 'win32' ? '.exe' : '')));
 const data = path.resolve(args.data || path.join(root, 'data'));
 const out = path.resolve(args.out || '/tmp/ekd5-first-two');
 const routes = (args.routes || 'history-high,history-low,fantasy').split(',').map((s) => s.trim()).filter(Boolean);

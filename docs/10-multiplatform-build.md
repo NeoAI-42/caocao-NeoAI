@@ -125,6 +125,28 @@ node scripts/platform/wait-smoke.mjs /tmp/smoke.json 90
 
 发布物当前均为未签名：macOS 未签名/未公证（首次需右键打开），Windows 未签名（SmartScreen 提示），Android 为 debug 签名（可侧载），iOS 仅模拟器包。
 
+### 10.6.1 Windows 优先的远端构建与验证
+
+开发机内存紧张，凡能在 Windows 构建机上执行的构建、测试、打包与冒烟都优先在 Windows 上跑，Windows 连不上才回退本机（macOS/iOS 打包只能在本机）。入口是 `scripts/platform/win-remote.mjs`，它通过 ssh 把源码同步到远端工作目录，再执行 `scripts/platform/win-ci.mjs` 的同一套任务：
+
+```sh
+# 本机仓库根目录 .env.local（不进 Git，示例值用占位符）
+# EKD5_WIN_HOST=<windows 构建机的 ssh 主机别名>[,<备用别名>]
+# EKD5_WIN_DIR=<远端工作目录，Git Bash 风格路径，如 /c/work/ekd5>
+
+node scripts/platform/win-remote.mjs doctor    # 探测远端工具链/资料是否就绪（同步源码 + 打印环境，不跑构建）
+node scripts/platform/win-remote.mjs gate      # 核心门禁：cargo test + CLI/WASM 构建 + E2E + 本阵基准 + 前两关（= premerge-ci.sh）
+node scripts/platform/win-remote.mjs smoke     # 浏览器层冒烟（npm --prefix shell run smoke:web）
+node scripts/platform/win-remote.mjs package   # Windows NSIS 安装包 + smoke-app.ps1 原生冒烟，产物 dists/… 取回本机
+node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-all）+ package
+```
+
+- `EKD5_WIN_HOST` 未配置或全部候选都不可达时，自动在本机执行同一任务并打印原因；`EKD5_LOCAL=1` 强制本机；`--probe` 只探测可达性（可达退出码 0）。`sh scripts/platform/premerge-ci.sh` 已接入：配置了 Windows 且可达时整套门禁转到 Windows，否则本机执行。
+- 同步：`tar | ssh` 传输源码（排除 `data/`、`target/`、`shell/node_modules`、`shell/src-tauri/target`、`shell/dist`、`dists/` 等本地生成物；`.env.local`/`LOCAL.md` 不传）；远端缺 `data/DATA.E5` 等资料时自动从本机 `data/` 同步一份（排除 `hd_codex` 等派生目录，约 160MB），否则复用远端已有资料。`package`/`ci` 结束后把远端 `dists/` 取回本机同名目录。
+- Windows 侧兼容点：`scripts/build-web.sh` 在 Windows 不创建 `web/data` 符号链接（测试/打包显式传 `--data data`）；`scripts/guide-data.py` 无 `sips` 时只跳过头像缩放；`shell/tests/browser.mjs` 统一浏览器启动（Windows 用系统 Chrome/Edge，无头加 `--disable-gpu` 避免无头 GPU 画布 context lost 导致封面空白）；`play-first-two.mjs` 在 Windows 解析 `ekd5.exe`。
+- 并发与残留：同一远端工作目录用目录锁 `.ekd5-win-lock` 串行化（等待前一个任务，30 分钟未释放视为残留自动清理），避免两个 `cargo`/`tauri` 互相等文件锁；同步时清理 macOS 留下的 `._*`（AppleDouble）与 `.DS_Store`，否则 Windows 上 Rust/Tauri 构建会读到非 UTF-8 文件而失败。`package` 的 Windows 原生冒烟经计划任务投到当前登录用户的交互桌面执行（ssh 会话 0 里 WebView2 不渲染），改走 `smoke-app.ps1` 并把退出码写回临时文件。
+- `local-ci.sh` 的 macOS 通用包/build 与 Android 段仍在本机执行（macOS 段依赖 Xcode 工具链）；Windows 安装包可用 `win-remote.mjs package` 在 Windows 上本地构建，不必依赖 GitHub Actions。
+
 ## 10.7 已知限制 / 待办
 
 - 未配置代码签名与公证；商店上架前需补证书与合规材料。

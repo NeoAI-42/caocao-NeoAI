@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { browserLaunchOptions } from "./browser.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
@@ -31,13 +32,8 @@ const server = http.createServer((req, res) => {
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const port = server.address().port;
 
-// 本机优先用已安装的 Google Chrome；CI 里用 Playwright 自带 Chromium（无 CHROME_PATH）
-let launchOpts = { headless: true, args: ["--no-sandbox"] };
-if (process.env.CHROME_PATH) launchOpts.executablePath = process.env.CHROME_PATH;
-else if (process.platform === "darwin" && fs.existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) {
-  launchOpts.executablePath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-}
-const browser = await chromium.launch(launchOpts);
+// 本机优先用已安装的 Chrome/Edge；都没有时用 Playwright 自带 Chromium（无 CHROME_PATH）
+const browser = await chromium.launch(browserLaunchOptions());
 let failed = false;
 try {
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });

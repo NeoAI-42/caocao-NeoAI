@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { connectRawCDP } from './raw-cdp.mjs';
+import { browserLaunchOptions } from './browser.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = {};
@@ -42,10 +43,7 @@ async function serve(root, dataRoot) {
   return srv;
 }
 async function launchBrowser() {
-  let opts = { headless: true, args: ['--no-sandbox'] };
-  if (process.env.CHROME_PATH) opts.executablePath = process.env.CHROME_PATH;
-  else if (process.platform === 'darwin' && fs.existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')) opts.executablePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  return chromium.launch(opts);
+  return chromium.launch(browserLaunchOptions());
 }
 
 let crcTable = null;
