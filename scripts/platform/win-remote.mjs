@@ -112,9 +112,14 @@ async function syncData(host) {
 }
 
 function fetchDists(host) {
-  const check = sshSync(host, "cd " + q(winDir) + " && [ -d dists ]");
+  // 发布流程只取回本次版本目录（远端 dists 可能积累几百 MB 旧测试包，整目录取回很慢）
+  const rel = process.env.EKD5_NAME
+    ? "dists/" + (process.env.EKD5_TEST_BUILD === "1" ? "test/" : "") + process.env.EKD5_NAME
+    : "dists";
+  const check = sshSync(host, "cd " + q(winDir) + " && [ -d " + q(rel) + " ]");
   if (check.status !== 0) return 0;
-  return sshPull(host, "cd " + q(winDir) + " && tar -czf - dists", "tar", ["-xzf", "-", "-C", root]);
+  // 产物本身是压缩包（apk/zip/exe），tar 不再二次 gzip：省两端 CPU，局域网传输更快
+  return sshPull(host, "cd " + q(winDir) + " && tar -cf - " + q(rel), "tar", ["-xf", "-", "-C", root]);
 }
 
 // 同一远端工作目录上的 cargo/tauri 并发会互相等文件锁甚至死锁 → 用目录锁串行化，30 分钟未释放视为残留

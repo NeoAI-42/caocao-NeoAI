@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -188,7 +188,8 @@ function taskTest() {
 function taskWeb() {
   console.log("== 构建 WASM → web/ekd5_web.wasm");
   cargo(["build", "--release", "--target", "wasm32-unknown-unknown", "-p", "ekd5-web"]);
-  const built = path.join(root, "target", "wasm32-unknown-unknown", "release", "ekd5_web.wasm");
+  const cargoTarget = process.env.CARGO_TARGET_DIR ? path.resolve(process.env.CARGO_TARGET_DIR) : path.join(root, "target");
+  const built = path.join(cargoTarget, "wasm32-unknown-unknown", "release", "ekd5_web.wasm");
   if (!fs.existsSync(built)) fail("缺少构建产物 " + built);
   fs.copyFileSync(built, path.join(root, "web", "ekd5_web.wasm"));
   // web/data 只是本机开发服务器的资料链接；Windows 上建不了原生符号链接，测试/打包用显式参数指定 data/
@@ -237,6 +238,11 @@ function taskCamp() {
 function taskPlay() {
   console.log("== 前两关自动通关（三条路线）");
   nodeScript("scripts/platform/play-first-two.mjs", ["--out", path.join(tmp, "first-two")]);
+}
+
+function taskCli() {
+  console.log("== 构建 CLI（cargo build --release --locked -p ekd5-cli）");
+  cargo(["build", "--release", "--locked", "-p", "ekd5-cli"]);
 }
 
 function taskPlayAll() {
@@ -364,7 +370,7 @@ function taskWebPkg() {
   ensureShellDeps();
   if (!fs.existsSync(path.join(root, "web", "ekd5_web.wasm"))) taskWeb();
   if (!fs.existsSync(path.join(root, "shell", "dist", "ekd5_web.wasm"))) taskStage();
-  taskSmoke();
+  if (process.env.EKD5_SKIP_SMOKE !== "1") taskSmoke();
   console.log("== Web 安装包：打包 → 解压 → E2E");
   const zip = path.join(tmp, info.name + "-网页版.zip");
   fs.rmSync(zip, { force: true });
@@ -525,28 +531,97 @@ function taskAndroid() {
   console.log("[win-ci] Android APK：" + dst);
 }
 
-function taskRelease() {
+// 子任务并发执行：每个任务起一个本脚本进程，stdout 继承
+function spawnTask(name, envExtra = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), name], {
+      cwd: root,
+      env: { ...process.env, ...envExtra },
+      stdio: "inherit",
+    });
+    child.on("error", (e) => { console.error("[win-ci] 启动任务 " + name + " 失败：" + e.message); resolve(1); });
+    child.on("close", (code) => resolve(code === null ? 1 : code));
+  });
+}
+
+// 后台预热 Android 模拟器：让启动时间与前面的编译重叠（android-smoke 发现已连接设备会直接用它）
+function prebootEmulator() {
+  if (process.env.EKD5_SKIP_ANDROID === "1" || !androidToolchainOk()) return;
+  const tc = androidEnv();
+  const emulator = path.join(tc.sdk, "emulator", isWin ? "emulator.exe" : "emulator");
+  if (!fs.existsSync(emulator)) return;
+  const dev = spawnSync(tc.adb, ["devices"], { encoding: "utf8" });
+  if (/^\S+\s+device$/m.test(String(dev.stdout || ""))) return;
+  let avd = process.env.EKD5_ANDROID_AVD || "";
+  if (!avd) {
+    const list = spawnSync(emulator, ["-list-avds"], { encoding: "utf8" });
+    const avds = String(list.stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (avds.includes("ekd5test")) avd = "ekd5test";
+    else if (avds.length) avd = avds[0];
+  }
+  if (!avd) return;
+  console.log("== 预热 Android 模拟器（后台）");
+  try {
+    const p = spawn(emulator, ["-avd", avd, "-no-window", "-no-audio", "-no-boot-anim", "-gpu", "swiftshader_indirect", "-no-snapshot-save"], { stdio: "ignore", detached: true });
+    p.unref();
+  } catch (e) { console.warn("[win-ci] 模拟器预热失败（忽略）：" + e.message); }
+}
+
+async function taskRelease() {
+  const t0 = Date.now();
+  const el = () => ((Date.now() - t0) / 1000).toFixed(1) + "s";
   const info = releaseInfo({ bump: true });
   console.log("== 发布构建：版本 " + info.version + "（" + info.name + "）→ " + info.outDir);
+  // 同名版本目录先清空，防止上一次运行的旧产物冒充本次结果
+  fs.rmSync(info.outDir, { recursive: true, force: true });
   ensureOutDirs(info.outDir);
-  taskTest();
-  cargo(["build", "--release", "--locked", "-p", "ekd5-cli"]);
-  taskPlayAll();
-  taskPlay();
-  taskWeb();
-  taskStage();
-  taskWebPkg();
-  taskRespack();
-  if (process.env.EKD5_SKIP_ANDROID === "1") {
-    console.log("[win-ci] 跳过 Android（EKD5_SKIP_ANDROID=1）");
-  } else if (androidToolchainOk()) {
-    taskAndroid();
-  } else {
-    console.log("[win-ci] 跳过 Android（本机缺少 JDK 17 / Android SDK / NDK / python 工具链）");
+  ensureDataZipForSmoke();
+  prebootEmulator();
+
+  // 关键路径尽量并发：
+  //   A. 测试 → CLI 构建 → play-all / 前两关（根 target）
+  //   B. WASM 构建（独立 target-wasm 目录，避开根 target 锁）→ stage → 浏览器冒烟 / Web 安装包
+  //   C. 资源包打包（纯 python zip）
+  //   D. Android 构建+模拟器冒烟 / Windows 安装包（等 stage 后启动）
+  const pWeb = spawnTask("web", { CARGO_TARGET_DIR: path.join(root, "target-wasm") });
+  const pTest = spawnTask("test");
+  const pRes = spawnTask("respack");
+  const pCli = pTest.then((c) => (c === 0 ? spawnTask("cli") : 1));
+
+  const webCode = await pWeb;
+  console.log("[win-ci] web " + webCode + " @" + el());
+  let stageCode = 1;
+  if (webCode === 0) stageCode = await spawnTask("stage");
+  console.log("[win-ci] stage " + stageCode + " @" + el());
+
+  const jobs = [];
+  if (stageCode === 0) {
+    jobs.push(spawnTask("smoke"));
+    jobs.push(spawnTask("webpkg", { EKD5_SKIP_SMOKE: "1" }));
+    // shell/src-tauri/target 同一个 cargo 目标目录：android → package 串行，避免并发 cargo 争锁
+    jobs.push((async () => {
+      let c = 0;
+      if (process.env.EKD5_SKIP_ANDROID === "1") console.log("[win-ci] 跳过 Android（EKD5_SKIP_ANDROID=1）");
+      else if (androidToolchainOk()) c = await spawnTask("android");
+      else console.log("[win-ci] 跳过 Android（本机缺少 JDK 17 / Android SDK / NDK / python 工具链）");
+      if (c !== 0) return c;
+      if (isWin && process.env.EKD5_SKIP_WINDOWS !== "1") return spawnTask("package");
+      if (!isWin) console.log("[win-ci] 跳过 Windows 安装包（非 Windows 主机）");
+      return 0;
+    })());
   }
-  if (isWin && process.env.EKD5_SKIP_WINDOWS !== "1") taskPackage();
-  else if (!isWin) console.log("[win-ci] 跳过 Windows 安装包（非 Windows 主机）");
-  console.log("[win-ci] release 完成（" + process.platform + "）：" + info.outDir);
+  const cliCode = await pCli;
+  console.log("[win-ci] test/cli " + cliCode + " @" + el());
+  if (cliCode === 0) {
+    jobs.push(spawnTask("play-all"));
+    jobs.push(spawnTask("play"));
+  }
+  const resCode = await pRes;
+  console.log("[win-ci] respack " + resCode + " @" + el());
+  const codes = await Promise.all(jobs);
+  const failed = [webCode, stageCode, cliCode, resCode, ...codes].filter((c) => c !== 0);
+  if (failed.length) fail("发布步骤有失败（退出码：" + failed.join(",") + "）@" + el());
+  console.log("[win-ci] release 完成（" + process.platform + "）@" + el() + "：" + info.outDir);
 }
 
 function taskCi() {
@@ -583,6 +658,7 @@ const tasks = {
   play: taskPlay,
   "play-all": taskPlayAll,
   gate: taskGate,
+  cli: taskCli,
   package: taskPackage,
   ci: taskCi,
   webpkg: taskWebPkg,
@@ -595,4 +671,4 @@ if (!tasks[task]) {
   console.error("未知任务：" + task + "（可用：" + Object.keys(tasks).join(" | ") + "）");
   process.exit(2);
 }
-tasks[task]();
+Promise.resolve(tasks[task]()).catch((e) => fail(String(e && e.stack || e)));

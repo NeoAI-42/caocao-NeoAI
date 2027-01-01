@@ -1,26 +1,33 @@
 #!/usr/bin/env node
 // macOS 发布编排（local-ci.sh 在 Windows 构建机可达时转入这里）：
 //   1. 版本号/名称规则与 local-ci.sh 一致（main 正式包 bump，非 main 或 EKD5_TEST_BUILD=1 为测试包不改版本号）
-//   2. 测试、Web 安装包、资源包、Android APK+冒烟、Windows 安装包+冒烟 全部交给 Windows（win-remote release）
-//   3. 本机只做 macOS arm64/x64 安装包与原生冒烟（macOS 无法在 Windows 构建）
-//   4. Windows 上缺 Android 工具链导致没有 APK 时，回退本机 Android 构建（win-ci android）
-// 全部通过才结束；任何一步失败都会返回非零退出码。
+//   2. 先清掉 Windows 上同名版本目录（防止旧产物造成脏缓存），再后台跑 Windows 发布
+//   3. Windows 一产出网页安装包，本机立刻解压为 shell/dist 并并行构建 macOS arm64/x64 dmg + 冒烟
+//   4. 等 Windows 完成并取回本次版本目录；Windows 没产出 APK 时回退本机 Android 构建
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const tmp = path.join(os.tmpdir(), "ekd5-release");
 fs.mkdirSync(tmp, { recursive: true });
+const t0 = Date.now();
+const el = () => ((Date.now() - t0) / 1000).toFixed(1) + "s";
+const SSH = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "LogLevel=ERROR"];
 
-function fail(msg) { console.error("[release] " + msg); process.exit(1); }
+function fail(msg) { console.error("[release] " + msg + " @" + el()); process.exit(1); }
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { stdio: "inherit", cwd: root, ...opts });
   if (r.error) fail("无法执行 " + cmd + "：" + r.error.message);
   if (r.status !== 0) fail(cmd + " " + args.join(" ") + " 失败（退出码 " + r.status + "）");
   return r;
+}
+function runShell(cmdline, cwd) {
+  const r = spawnSync(cmdline, { shell: true, stdio: "inherit", cwd });
+  if (r.error) fail("无法执行 " + cmdline + "：" + r.error.message);
+  if (r.status !== 0) fail(cmdline + " 失败（退出码 " + r.status + "）");
 }
 function gitOut(args) {
   const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
@@ -33,8 +40,18 @@ function findPython() {
   }
   return null;
 }
+function loadDotEnv() {
+  const file = path.join(root, ".env.local");
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, "");
+  }
+}
+function q(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+loadDotEnv();
 
-// ---------- 版本号与名称（与 local-ci.sh / win-ci.mjs 规则一致） ----------
+// ---------- 版本号与名称 ----------
 const branch = gitOut(["rev-parse", "--abbrev-ref", "HEAD"]) || "unknown";
 const sha = gitOut(["rev-parse", "--short", "HEAD"]) || "dev";
 const testBuild = process.env.EKD5_TEST_BUILD === "1" || branch !== "main";
@@ -54,24 +71,54 @@ const outDir = path.join(root, "dists", ...(testBuild ? ["test"] : []), name);
 for (const sub of ["电脑安装包", "手机安装包", "网页安装包", "游戏源码"]) fs.mkdirSync(path.join(outDir, sub), { recursive: true });
 console.log("[release] 版本 " + version + "（" + name + "）→ " + outDir);
 
-// ---------- 1. Windows 构建机：测试 + Web/资源包/Android/Windows 安装包 ----------
-const remoteEnv = { ...process.env, EKD5_VERSION: version, EKD5_NAME: name, EKD5_TEST_BUILD: testBuild ? "1" : "0" };
-const rr = spawnSync(process.execPath, [path.join(root, "scripts", "platform", "win-remote.mjs"), "release"], { stdio: "inherit", cwd: root, env: remoteEnv });
-if (rr.status !== 0) fail("Windows 发布构建失败（退出码 " + rr.status + "）");
-
-// ---------- 2. Android 回退：Windows 缺工具链没产出 APK 时，用本机工具链补 ----------
-const apkPath = path.join(outDir, "手机安装包", name + "-Android.apk");
-if (process.env.EKD5_SKIP_ANDROID === "1") {
-  console.log("[release] 跳过 Android（EKD5_SKIP_ANDROID=1）");
-} else if (!fs.existsSync(apkPath)) {
-  console.log("[release] Windows 未产出 APK，回退本机 Android 构建");
-  const lr = spawnSync(process.execPath, [path.join(root, "scripts", "platform", "win-ci.mjs"), "android"], { stdio: "inherit", cwd: root, env: remoteEnv });
-  if (lr.status !== 0 || !fs.existsSync(apkPath)) fail("Android 在 Windows 和本机都未产出 APK");
+// ---------- 0. 远端同名版本目录先清空（避免旧产物被误当本次结果） ----------
+function remoteHost() {
+  const hosts = String(process.env.EKD5_WIN_HOST || "").split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+  const dir = String(process.env.EKD5_WIN_DIR || "").trim();
+  if (!dir) return null;
+  for (const host of hosts) {
+    const r = spawnSync("ssh", [...SSH, host, "echo ekd5-ok"], { encoding: "utf8", timeout: 15000 });
+    if (r.status === 0 && String(r.stdout || "").includes("ekd5-ok")) return { host, dir };
+  }
+  return null;
+}
+const rh = remoteHost();
+const relSub = (testBuild ? "test/" : "") + name;
+const remoteDir = rh ? rh.dir.replace(/\/+$/, "") + "/dists/" + relSub : "";
+if (rh) {
+  const rm = spawnSync("ssh", [...SSH, rh.host, "rm -rf " + q(remoteDir)], { encoding: "utf8" });
+  if (rm.status === 0) console.log("[release] 已清空 Windows 上的同名版本目录");
 }
 
-// ---------- 3. 本机 macOS：arm64/x64 安装包 + 原生冒烟 ----------
+// ---------- 1. Windows 构建机后台发布 ----------
+const remoteEnv = { ...process.env, EKD5_VERSION: version, EKD5_NAME: name, EKD5_TEST_BUILD: testBuild ? "1" : "0" };
+const remoteChild = spawn(process.execPath, [path.join(root, "scripts", "platform", "win-remote.mjs"), "release"], { stdio: "inherit", cwd: root, env: remoteEnv });
+const remoteDone = new Promise((resolve) => remoteChild.on("close", (c) => resolve(c === null ? 1 : c)));
+let remoteExit = null;
+
+// ---------- 2. 尽早拿到 Windows 网页包并开始 macOS 构建 ----------
+const remoteWebZip = remoteDir ? remoteDir + "/网页安装包/" + name + "-网页版.zip" : "";
+const webZipLocal = path.join(outDir, "网页安装包", name + "-网页版.zip");
+async function fetchWebZipWhenReady() {
+  if (!rh) return false;
+  const deadline = Date.now() + 30 * 60 * 1000;
+  while (Date.now() < deadline) {
+    const r = spawnSync("ssh", [...SSH, rh.host, "test -f " + q(remoteWebZip) + " && cat " + q(remoteWebZip)], { maxBuffer: 64 * 1024 * 1024 });
+    if (r.status === 0 && r.stdout && r.stdout.length > 1000) {
+      fs.mkdirSync(path.dirname(webZipLocal), { recursive: true });
+      fs.writeFileSync(webZipLocal, r.stdout);
+      console.log("[release] 已取到 Windows 网页包 @" + el());
+      return true;
+    }
+    if (remoteExit !== null) return fs.existsSync(webZipLocal);
+    await new Promise((res) => setTimeout(res, 2500));
+  }
+  return fs.existsSync(webZipLocal);
+}
+
 let dataZip = process.env.EKD5_DATA_ZIP || "";
-if (!dataZip) {
+function ensureDataZip() {
+  if (dataZip) return dataZip;
   const py = findPython();
   if (!py) fail("需要 python3 生成 macOS 冒烟用资料包（或设置 EKD5_DATA_ZIP）");
   dataZip = path.join(tmp, "ekd5-data-" + process.pid + ".zip");
@@ -89,76 +136,91 @@ if (!dataZip) {
     "      z.write(p,os.path.relpath(p,src).replace(os.sep,'/'))",
   ].join("\n");
   run(py, ["-c", code, path.join(root, "data"), dataZip]);
-}
-if (!fs.existsSync(path.join(root, "data", "DATA.E5"))) {
-  if (process.env.EKD5_DATA_ZIP) fail("EKD5_DATA_ZIP 存在但仓库 data/ 缺失：macOS 冒烟需要 data/ 资料");
+  return dataZip;
 }
 
-// macOS tauri 构建直接使用 Windows 产出的前端包（同一份白名单产物），不在本机重新编译 WASM
-const webZip = path.join(outDir, "网页安装包", name + "-网页版.zip");
-if (!fs.existsSync(webZip)) fail("缺少 Web 安装包：" + webZip + "（Windows 发布未完成？）");
-const distDir = path.join(root, "shell", "dist");
-fs.rmSync(distDir, { recursive: true, force: true });
-fs.mkdirSync(distDir, { recursive: true });
-run("unzip", ["-q", "-o", webZip, "-d", distDir]);
-
-for (const TARGET of ["aarch64-apple-darwin", "x86_64-apple-darwin"]) {
-  const isArm = TARGET === "aarch64-apple-darwin";
-  const ARCH = isArm ? "arm64" : "x64";
-  const LABEL = isArm ? "苹果电脑（Apple芯片）安装包" : "苹果电脑（Intel芯片）安装包";
-  console.log("[release] macOS " + ARCH + " 构建");
-  runShell("npx tauri build --target " + TARGET + " --bundles app", path.join(root, "shell"));
-  const appBase = path.join(root, "shell", "src-tauri", "target", TARGET, "release", "bundle", "macos");
-  let appPath = path.join(appBase, "曹操传原版-高清重置.app");
-  if (!fs.existsSync(appPath)) {
-    const found = fs.existsSync(appBase) ? fs.readdirSync(appBase).find((f) => f.endsWith(".app")) : null;
-    if (found) appPath = path.join(appBase, found);
+let macBuilt = false;
+function buildMacPackages() {
+  if (macBuilt) return;
+  const zip = webZipLocal;
+  if (!fs.existsSync(zip)) fail("缺少 Web 安装包：" + zip);
+  ensureDataZip();
+  const distDir = path.join(root, "shell", "dist");
+  fs.rmSync(distDir, { recursive: true, force: true });
+  fs.mkdirSync(distDir, { recursive: true });
+  run("unzip", ["-q", "-o", zip, "-d", distDir]);
+  for (const TARGET of ["aarch64-apple-darwin", "x86_64-apple-darwin"]) {
+    const isArm = TARGET === "aarch64-apple-darwin";
+    const ARCH = isArm ? "arm64" : "x64";
+    const LABEL = isArm ? "苹果电脑（Apple芯片）安装包" : "苹果电脑（Intel芯片）安装包";
+    console.log("[release] macOS " + ARCH + " 构建 @" + el());
+    runShell("npx tauri build --target " + TARGET + " --bundles app", path.join(root, "shell"));
+    const appBase = path.join(root, "shell", "src-tauri", "target", TARGET, "release", "bundle", "macos");
+    let appPath = path.join(appBase, "曹操传原版-高清重置.app");
+    if (!fs.existsSync(appPath)) {
+      const found = fs.existsSync(appBase) ? fs.readdirSync(appBase).find((f) => f.endsWith(".app")) : null;
+      if (found) appPath = path.join(appBase, found);
+    }
+    if (!fs.existsSync(appPath)) fail("未找到 macOS 应用包：" + appBase);
+    const plistBin = path.join(appPath, "Contents", "Info.plist");
+    let binName = "ekd5-app";
+    const pr = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleExecutable", plistBin], { encoding: "utf8" });
+    if (pr.status === 0 && pr.stdout.trim()) binName = pr.stdout.trim();
+    const appBin = path.join(appPath, "Contents", "MacOS", binName);
+    const lipo = spawnSync("lipo", ["-archs", appBin], { encoding: "utf8" });
+    const archs = String(lipo.stdout || "").trim();
+    const lipoArch = isArm ? "arm64" : "x86_64";
+    console.log("  " + TARGET + ": " + archs);
+    if (!archs.split(/\s+/).includes(lipoArch)) fail("应用包架构不符：期望 " + lipoArch + "，实际 " + archs);
+    const banned = [];
+    const walk = (dir) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, ent.name);
+        if (ent.isDirectory()) walk(p);
+        else if (/\.(e5|eex|wav|m4a|mp4)$/i.test(ent.name)) banned.push(p);
+      }
+    };
+    walk(appPath);
+    if (banned.length) fail("应用包包含原版资料：" + banned.slice(0, 3).join(", "));
+    const dmg = path.join(outDir, "电脑安装包", name + "-" + LABEL + ".dmg");
+    run("sh", [path.join(root, "scripts", "platform", "make-dmg.sh"), appPath, dmg, "曹操传原版-高清重置"]);
+    run("sh", [path.join(root, "scripts", "platform", "smoke-app.sh"), appBin, dataZip, "macos-" + ARCH]);
   }
-  if (!fs.existsSync(appPath)) fail("未找到 macOS 应用包：" + appBase);
-  const plistBin = path.join(appPath, "Contents", "Info.plist");
-  let binName = "ekd5-app";
-  const pr = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleExecutable", plistBin], { encoding: "utf8" });
-  if (pr.status === 0 && pr.stdout.trim()) binName = pr.stdout.trim();
-  const appBin = path.join(appPath, "Contents", "MacOS", binName);
-  const lipo = spawnSync("lipo", ["-archs", appBin], { encoding: "utf8" });
-  const archs = String(lipo.stdout || "").trim();
-  const lipoArch = isArm ? "arm64" : "x86_64";
-  console.log("  " + TARGET + ": " + archs);
-  if (!archs.split(/\s+/).includes(lipoArch)) fail("应用包架构不符：期望 " + lipoArch + "，实际 " + archs);
-  // 安装包不得夹带原版资料
-  const banned = [];
-  const walk = (dir) => {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, ent.name);
-      if (ent.isDirectory()) walk(p);
-      else if (/\.(e5|eex|wav|m4a|mp4)$/i.test(ent.name)) banned.push(p);
-    }
-  };
-  walk(appPath);
-  if (banned.length) fail("应用包包含原版资料：" + banned.slice(0, 3).join(", "));
-  const dmg = path.join(outDir, "电脑安装包", name + "-" + LABEL + ".dmg");
-  run("sh", [path.join(root, "scripts", "platform", "make-dmg.sh"), appPath, dmg, "曹操传原版-高清重置"]);
-  run("sh", [path.join(root, "scripts", "platform", "smoke-app.sh"), appBin, dataZip, "macos-" + ARCH]);
+  if (!process.env.EKD5_DATA_ZIP) fs.rmSync(dataZip, { force: true });
+  macBuilt = true;
+  console.log("[release] macOS 打包完成 @" + el());
 }
-if (!process.env.EKD5_DATA_ZIP) fs.rmSync(dataZip, { force: true });
 
-console.log("[release] 完成，产物：");
-for (const line of (() => {
-  const out = [];
-  const walk = (dir, prefix) => {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (ent.name.startsWith(".")) continue;
-      const rel = prefix ? prefix + "/" + ent.name : ent.name;
-      if (ent.isDirectory()) walk(path.join(dir, ent.name), rel);
-      else out.push(rel + " (" + (fs.statSync(path.join(dir, ent.name)).size / 1048576).toFixed(1) + " MB)");
-    }
-  };
-  walk(outDir, "");
-  return out;
-})()) console.log("  " + line);
+if (await fetchWebZipWhenReady()) buildMacPackages();
 
-function runShell(cmdline, cwd) {
-  const r = spawnSync(cmdline, { shell: true, stdio: "inherit", cwd });
-  if (r.error) fail("无法执行 " + cmdline + "：" + r.error.message);
-  if (r.status !== 0) fail(cmdline + " 失败（退出码 " + r.status + "）");
+// ---------- 3. 等 Windows 发布完成（含 dists 取回） ----------
+remoteExit = await remoteDone;
+console.log("[release] Windows 发布结束（退出码 " + remoteExit + "）@" + el());
+if (remoteExit !== 0) fail("Windows 发布构建失败（退出码 " + remoteExit + "）");
+if (!macBuilt) {
+  if (fs.existsSync(webZipLocal)) buildMacPackages();
+  else fail("未取到 Windows 网页包，无法构建 macOS 安装包");
 }
+
+// ---------- 4. Android 回退 ----------
+const apkPath = path.join(outDir, "手机安装包", name + "-Android.apk");
+if (process.env.EKD5_SKIP_ANDROID === "1") {
+  console.log("[release] 跳过 Android（EKD5_SKIP_ANDROID=1）");
+} else if (!fs.existsSync(apkPath)) {
+  console.log("[release] Windows 未产出 APK，回退本机 Android 构建 @" + el());
+  const lr = spawnSync(process.execPath, [path.join(root, "scripts", "platform", "win-ci.mjs"), "android"], { stdio: "inherit", cwd: root, env: remoteEnv });
+  if (lr.status !== 0 || !fs.existsSync(apkPath)) fail("Android 在 Windows 和本机都未产出 APK");
+}
+
+console.log("[release] 完成 @" + el() + "，产物：");
+const lines = [];
+const walkOut = (dir, prefix) => {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name.startsWith(".")) continue;
+    const rel = prefix ? prefix + "/" + ent.name : ent.name;
+    if (ent.isDirectory()) walkOut(path.join(dir, ent.name), rel);
+    else lines.push(rel + " (" + (fs.statSync(path.join(dir, ent.name)).size / 1048576).toFixed(1) + " MB)");
+  }
+};
+walkOut(outDir, "");
+for (const line of lines) console.log("  " + line);
