@@ -431,6 +431,24 @@ async function main() {
   });
   if (failed) throw new Error(failed);
 
+  if (mode === 'web') await step('T1e 攻略浮层：关闭后旋转屏幕不再自动重新打开', async () => {
+    await domClick('#guide');
+    const opened = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); return !!r && getComputedStyle(r).display !== 'none'; }), 5000);
+    need(opened, '点击攻略按钮未打开攻略浮层');
+    const closed = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.getElementById('gClose'); if (!b) return false; b.click(); return true; });
+    need(closed, '找不到攻略浮层关闭按钮');
+    need(await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); return !r || getComputedStyle(r).display === 'none'; }), 3000), '攻略浮层未关闭');
+    // 模拟安卓旋转屏幕：视口宽高互换后再触发 resize/orientationchange/ekd5-safearea
+    const vp = page.viewportSize();
+    await page.setViewportSize({ width: vp.height, height: vp.width });
+    await ev(() => { window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('orientationchange')); window.dispatchEvent(new Event('ekd5-safearea')); });
+    await sleep(450);
+    const reopened = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); return !!r && getComputedStyle(r).display !== 'none'; });
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await sleep(300);
+    need(!reopened, '关闭攻略后旋转屏幕，攻略浮层又自动打开了');
+    return { opened: true, closed: true, stayedClosed: true };
+  });
   if (mode === 'web') await step('T1d 设置面板版本角标：仅设置打开时可见且不挡控件', async () => {
     const closedBefore = await sndMarkClosed();
     need(closedBefore.overlayDisplay === 'none' && closedBefore.width === 0 && closedBefore.height === 0, '未打开设置时角标不应可见: ' + JSON.stringify(closedBefore));

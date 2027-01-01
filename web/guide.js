@@ -490,7 +490,8 @@
   }
   var layoutBound = false;
   function updateLayout() {
-    if (!hostEl) return;
+    // 关闭后 resize/orientationchange 仍会触发，不能把 display 改回 block（否则旋转屏幕攻略又弹出来）
+    if (!hostEl || !isOpen) return;
     var body = document.body.className || "";
     var rot = /(^|\s)rotcw(\s|$)/.test(body) ? 90 : (/(^|\s)rotccw(\s|$)/.test(body) ? -90 : 0);
     var vw = window.innerWidth, vh = window.innerHeight;
