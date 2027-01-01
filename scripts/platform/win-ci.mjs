@@ -3,7 +3,8 @@
 // 一般由 scripts/platform/win-remote.mjs 调用：Windows 构建机可达就在 Windows 上跑这个任务，
 // 不可达时在本机跑同一个任务（回退）。
 // 也可以直接运行：node scripts/platform/win-ci.mjs <任务>
-// 任务：doctor | test | web | stage | smoke | e2e | camp | play | play-all | gate | package | ci
+// 任务：doctor | test | web | stage | smoke | e2e | camp | play | play-all | gate | package | ci |
+//       webpkg | respack | android | release
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -83,6 +84,94 @@ function zipDir(src, out, excludeDirs = []) {
     "      z.write(p,os.path.relpath(p,src).replace(os.sep,'/'))",
   ].join("\n");
   run(py, ["-c", code, src, out, ...excludeDirs]);
+}
+
+function zipForOutput(src, out, { prefix = "", excludeDirs = [] } = {}) {
+  const py = findPython();
+  if (!py) fail("需要 python（python3 或 python）来生成 zip：" + out);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  const code = [
+    "import os,sys,zipfile",
+    "src,out,prefix=sys.argv[1],sys.argv[2],sys.argv[3]",
+    "ex=set(sys.argv[4:])",
+    "with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:",
+    "  for base,dirs,files in os.walk(src):",
+    "    dirs[:]=[d for d in dirs if not d.startswith('.')]",
+    "    for f in files:",
+    "      if f.startswith('.') or f.endswith('.DS_Store'): continue",
+    "      p=os.path.join(base,f)",
+    "      rel=os.path.relpath(p,src).replace(os.sep,'/')",
+    "      parts=rel.split('/')",
+    "      if any(part in ex for part in parts): continue",
+    "      arc=(prefix + '/' + rel) if prefix else rel",
+    "      z.write(p, arc)",
+  ].join("\n");
+  run(py, ["-c", code, src, out, prefix, ...excludeDirs]);
+}
+
+function pyZipOp(op, zip, arg) {
+  const py = findPython();
+  if (!py) fail("需要 python（python3 或 python）处理 zip：" + zip);
+  const code = {
+    list: "import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1])\nbad=z.testzip()\nprint('BADZIP:'+str(bad) if bad else '')\nfor n in z.namelist(): print(n)",
+    extract: "import sys,zipfile\nzipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])",
+  }[op];
+  return run(py, ["-c", code, zip, ...(arg ? [arg] : [])]);
+}
+
+function listZip(zip) {
+  const py = findPython();
+  if (!py) fail("需要 python（python3 或 python）检查 zip：" + zip);
+  const code = "import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1])\nbad=z.testzip()\nif bad: raise SystemExit('损坏条目: '+bad)\nfor n in z.namelist(): print(n)";
+  const r = spawnSync(py, ["-c", code, zip], { encoding: "utf8", cwd: root });
+  if (r.status !== 0) fail("zip 校验失败：" + zip + "\n" + (r.stderr || ""));
+  return String(r.stdout || "").split(/\r?\n/).filter(Boolean);
+}
+
+function unzipTo(zip, dest) {
+  const py = findPython();
+  if (!py) fail("需要 python（python3 或 python）解压 zip：" + zip);
+  fs.mkdirSync(dest, { recursive: true });
+  const code = "import sys,zipfile\nzipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])";
+  run(py, ["-c", code, zip, dest]);
+}
+
+const RESOURCE_EXCLUDES = ["hd_ai_src", "hd_ai_out", "hd_src", "hd_preview", "hd_codex", "hd_handoff", "codex_hd_test"];
+
+function gitOut(args) {
+  const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  return r.status === 0 ? String(r.stdout || "").trim() : "";
+}
+
+// 与 local-ci.sh 的命名/版本规则一致：
+// - 外层（Mac 编排或 Windows 直接运行 release）传入 EKD5_VERSION / EKD5_NAME 时直接沿用（版本只 bump 一次）
+// - 否则 main 分支且非测试包时 bump 修订号；非 main 或 EKD5_TEST_BUILD=1 按测试包命名，不改版本号
+function releaseInfo({ bump = false } = {}) {
+  let version = process.env.EKD5_VERSION || "";
+  let name = process.env.EKD5_NAME || "";
+  const branch = gitOut(["rev-parse", "--abbrev-ref", "HEAD"]) || "unknown";
+  const sha = gitOut(["rev-parse", "--short", "HEAD"]) || "dev";
+  const testBuild = process.env.EKD5_TEST_BUILD === "1" || branch !== "main";
+  if (!version) {
+    const mode = bump && !testBuild ? "bump" : "show";
+    const r = spawnSync(process.execPath, [path.join(root, "scripts", "platform", "version.mjs"), mode], { encoding: "utf8" });
+    if (r.status !== 0) fail("version.mjs " + mode + " 失败：" + (r.stderr || r.stdout || ""));
+    version = String(r.stdout || "").trim();
+  }
+  if (!name) {
+    if (testBuild) {
+      const safe = branch.replace(/[^A-Za-z0-9._-]/g, "-");
+      name = "曹操传原版-高清重置-v" + version + "-test-" + safe + "-" + sha;
+    } else {
+      name = "曹操传原版-高清重置-v" + version;
+    }
+  }
+  const outDir = path.join(root, "dists", ...(testBuild ? ["test"] : []), name);
+  return { version, name, testBuild, outDir };
+}
+
+function ensureOutDirs(outDir) {
+  for (const sub of ["电脑安装包", "手机安装包", "网页安装包", "游戏源码"]) fs.mkdirSync(path.join(outDir, sub), { recursive: true });
 }
 
 function ensureShellDeps() {
@@ -245,8 +334,10 @@ function runWindowsSmoke(appExe, dataZip) {
 
 function taskPackage() {
   if (!isWin) fail("Windows 安装包只能在 Windows 上构建（请通过 win-remote.mjs 在 Windows 构建机执行）");
-  taskWeb();
-  taskStage();
+  const info = releaseInfo();
+  ensureOutDirs(info.outDir);
+  if (!fs.existsSync(path.join(root, "web", "ekd5_web.wasm"))) taskWeb();
+  if (!fs.existsSync(path.join(root, "shell", "dist", "ekd5_web.wasm"))) taskStage();
   ensureShellDeps();
   console.log("== 构建 Windows 安装包（tauri build --bundles nsis）");
   npx(["tauri", "build", "--bundles", "nsis"], { cwd: path.join(root, "shell") });
@@ -261,12 +352,201 @@ function taskPackage() {
   const dataZip = ensureDataZipForSmoke();
   console.log("== Windows 原生冒烟（smoke-app.ps1）");
   runWindowsSmoke(appExe, dataZip);
-  const ver = packageVersion();
-  const outDir = path.join(root, "dists");
-  fs.mkdirSync(outDir, { recursive: true });
-  const dst = path.join(outDir, "曹操传原版-高清重置-v" + ver + "-Windows电脑安装包.exe");
+  const dst = path.join(info.outDir, "电脑安装包", info.name + "-Windows电脑安装包.exe");
   fs.copyFileSync(installer, dst);
+  fs.writeFileSync(path.join(info.outDir, ".version"), info.version + "\n");
   console.log("[win-ci] Windows 安装包：" + dst);
+}
+
+function taskWebPkg() {
+  const info = releaseInfo();
+  ensureOutDirs(info.outDir);
+  ensureShellDeps();
+  if (!fs.existsSync(path.join(root, "web", "ekd5_web.wasm"))) taskWeb();
+  if (!fs.existsSync(path.join(root, "shell", "dist", "ekd5_web.wasm"))) taskStage();
+  taskSmoke();
+  console.log("== Web 安装包：打包 → 解压 → E2E");
+  const zip = path.join(tmp, info.name + "-网页版.zip");
+  fs.rmSync(zip, { force: true });
+  zipForOutput(path.join(root, "shell", "dist"), zip);
+  const unzipped = path.join(tmp, "web-unzip");
+  fs.rmSync(unzipped, { recursive: true, force: true });
+  unzipTo(zip, unzipped);
+  nodeScript("shell/tests/package-e2e.mjs", ["--mode", "web", "--root", unzipped, "--data", "data", "--label", "web"]);
+  const dir = path.join(info.outDir, "网页安装包");
+  fs.mkdirSync(dir, { recursive: true });
+  const dst = path.join(dir, info.name + "-网页版.zip");
+  fs.copyFileSync(zip, dst);
+  fs.writeFileSync(path.join(info.outDir, ".version"), info.version + "\n");
+  console.log("[win-ci] Web 安装包：" + dst);
+}
+
+function taskRespack() {
+  const info = releaseInfo();
+  ensureOutDirs(info.outDir);
+  if (!hasData()) fail("缺少 data/ 原版资料，无法生成资源包");
+  console.log("== 含高清素材的资源包（打包并校验）");
+  const resName = "资源包（安装完游戏需要导入）.zip";
+  const zip = path.join(tmp, "resource-pack.zip");
+  fs.rmSync(zip, { force: true });
+  zipForOutput(path.join(root, "data"), zip, { prefix: "data", excludeDirs: RESOURCE_EXCLUDES });
+  const entries = listZip(zip);
+  for (const must of ["data/DATA.E5", "data/FONT.E5", "data/FACE.E5", "data/IMSG.E5", "data/hd/manifest.json"]) {
+    if (!entries.includes(must)) fail("资源包缺少 " + must);
+  }
+  const hdCount = entries.filter((e) => /^data\/hd\/ai\/face\/.*\.webp$/.test(e)).length;
+  if (hdCount < 228) fail("资源包高清头像不足：" + hdCount);
+  const bad = entries.find((e) => new RegExp("^data/(" + RESOURCE_EXCLUDES.join("|") + ")/").test(e));
+  if (bad) fail("资源包包含应排除的临时/派生目录：" + bad);
+  const dst = path.join(info.outDir, resName);
+  fs.copyFileSync(zip, dst);
+  fs.writeFileSync(path.join(info.outDir, ".version"), info.version + "\n");
+  console.log("[win-ci] resource pack PASS: " + resName + "（" + entries.length + " 个条目，高清头像 " + hdCount + "）");
+}
+
+function androidEnv() {
+  const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(os.homedir(), "android-sdk");
+  let jdk = process.env.JAVA_HOME || "";
+  if (!jdk) {
+    const cands = isWin
+      ? []
+      : [path.join(os.homedir(), "jdk-17", "Contents", "Home")];
+    jdk = cands.find((d) => fs.existsSync(path.join(d, "bin", "java"))) || "";
+  }
+  const javaExe = path.join(jdk, "bin", isWin ? "java.exe" : "java");
+  const ndk = process.env.ANDROID_NDK_HOME || process.env.NDK_HOME || path.join(sdk, "ndk", "27.2.12479018");
+  const adb = path.join(sdk, "platform-tools", isWin ? "adb.exe" : "adb");
+  const buildTools = ["37.0.0", "36.0.0", "35.0.0"].map((v) => path.join(sdk, "build-tools", v)).find((d) => fs.existsSync(path.join(d, isWin ? "apksigner.bat" : "apksigner")));
+  return { sdk, jdk, java: javaExe, ndk, adb, buildTools };
+}
+
+function androidToolchainOk() {
+  const t = androidEnv();
+  return !!(t.jdk && fs.existsSync(t.java) && fs.existsSync(path.join(t.ndk, "source.properties")) && fs.existsSync(t.adb) && t.buildTools && findPython());
+}
+
+function ensureGradleWrapper() {
+  const propsFile = path.join(root, "shell", "src-tauri", "gen", "android", "gradle", "wrapper", "gradle-wrapper.properties");
+  if (!fs.existsSync(propsFile)) return;
+  let props = fs.readFileSync(propsFile, "utf8");
+  const m = /distributionUrl=(.*)/.exec(props);
+  if (!m) return;
+  let url = m[1].trim();
+  while (url.startsWith("distributionUrl=")) url = url.slice("distributionUrl=".length);
+  url = url.replace(/\\:/g, ":");
+  if (!/^https:\/\//.test(url)) return;
+  const probe = (u) => {
+    const tmpOut = path.join(tmp, "gradle-probe.bin");
+    const r = spawnSync("curl", ["-sL", "--max-time", "12", "-r", "0-1023", "-o", tmpOut, "-w", "%{http_code}", u], { encoding: "utf8" });
+    return r.status === 0 && /^(200|206)$/.test(String(r.stdout || "").trim());
+  };
+  let target = url;
+  if (url.startsWith("https://services.gradle.org/") && !probe(url)) {
+    const file = url.split("/").pop();
+    const mirrorBase = (process.env.EKD5_GRADLE_MIRROR || "https://mirrors.cloud.tencent.com/gradle/").replace(/\/?$/, "/");
+    const mirror = mirrorBase + file;
+    if (probe(mirror)) {
+      target = mirror;
+      console.log("[win-ci] services.gradle.org 不可达，Gradle Wrapper 改用镜像：" + mirror);
+    } else {
+      console.warn("[win-ci] services.gradle.org 与镜像均不可达，继续使用原地址");
+    }
+  }
+  const line = "distributionUrl=" + target.replace(/:/g, "\\:");
+  if (m[0].trim() !== line) {
+    props = props.replace(/distributionUrl=.*/, line);
+    fs.writeFileSync(propsFile, props);
+    console.log("[win-ci] Gradle Wrapper distributionUrl → " + target);
+  }
+}
+
+function findApks(dir) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...findApks(p));
+    else if (ent.name.toLowerCase().endsWith(".apk")) out.push(p);
+  }
+  return out;
+}
+
+function taskAndroid() {
+  const info = releaseInfo();
+  ensureOutDirs(info.outDir);
+  const tc = androidEnv();
+  if (!androidToolchainOk()) {
+    fail("Android 工具链不完整（需要 JDK 17、Android SDK platform-tools/build-tools、NDK 27.2.12479018 与 python）：" + JSON.stringify({ sdk: tc.sdk, jdk: tc.jdk, ndk: tc.ndk, buildTools: tc.buildTools }));
+  }
+  const env = { ...process.env, JAVA_HOME: tc.jdk, ANDROID_HOME: tc.sdk, ANDROID_SDK_ROOT: tc.sdk, NDK_HOME: tc.ndk, ANDROID_NDK_HOME: tc.ndk };
+  env.PATH = [path.join(tc.jdk, "bin"), path.dirname(tc.adb), (env.PATH || "")].join(path.delimiter);
+  const shellDir = path.join(root, "shell");
+  if (!fs.existsSync(path.join(root, "shell", "src-tauri", "gen", "android"))) {
+    runShell("npx tauri android init --ci --skip-targets-install", { cwd: shellDir, env });
+  }
+  run(process.execPath, [path.join(root, "scripts", "platform", "sync-android-icons.mjs")], { env });
+  run(process.execPath, [path.join(root, "scripts", "platform", "patch-android-signing.mjs")], { env });
+  // gradle wrapper 默认 10 秒超时；services.gradle.org 不可达时改用镜像（只改本机生成的 gen/，不进仓库）
+  ensureGradleWrapper();
+  const buildApk = (targets, label) => {
+    console.log("== Android 构建（" + label + "：" + targets.join("+") + "）");
+    runShell("npx tauri android build --debug --apk --target " + targets.join(" "), { cwd: shellDir, env });
+    const apks = findApks(path.join(root, "shell", "src-tauri", "gen", "android")).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    if (!apks.length) fail("没有找到 APK");
+    return apks[0];
+  };
+  // Windows 模拟器镜像是 x86_64，冒烟包需要带 x86_64 原生库；macOS Apple Silicon 模拟器是 arm64，用 aarch64 即可
+  const smokeTargets = isWin ? ["aarch64", "x86_64"] : ["aarch64"];
+  const smokeApk = buildApk(smokeTargets, "冒烟包");
+  const smokeEntries = listZip(smokeApk);
+  const abiDir = { aarch64: "arm64-v8a", x86_64: "x86_64" };
+  for (const abi of smokeTargets) {
+    if (!smokeEntries.includes("lib/" + abiDir[abi] + "/libekd5_app_lib.so")) fail("冒烟包缺少 " + abiDir[abi] + " 库");
+  }
+  const dataZip = ensureDataZipForSmoke();
+  run(process.execPath, [path.join(root, "scripts", "platform", "android-smoke.mjs"), "--apk", smokeApk, "--zip", dataZip, "--label", "android"], { env });
+  // 发布给手机的 APK 只带 arm64-v8a（与 local-ci 一致）
+  const finalApk = buildApk(["aarch64"], "发布包");
+  const entries = listZip(finalApk);
+  if (!entries.includes("lib/arm64-v8a/libekd5_app_lib.so")) fail("APK 缺少 arm64-v8a 原生库");
+  if (entries.includes("lib/x86_64/libekd5_app_lib.so")) fail("发布 APK 仍包含 x86_64 库，体积异常");
+  const apksigner = path.join(tc.buildTools, isWin ? "apksigner.bat" : "apksigner");
+  const sigR = spawnSync(apksigner, ["verify", "--verbose", "--min-sdk-version", "23", finalApk], { encoding: "utf8", env, shell: isWin });
+  const sig = String(sigR.stdout || "") + String(sigR.stderr || "");
+  for (const scheme of ["v1 scheme (JAR signing)", "v2 scheme (APK Signature Scheme v2)", "v3 scheme (APK Signature Scheme v3)"]) {
+    if (!sig.includes("Verified using " + scheme + ": true")) fail("APK 签名校验失败（缺少 " + scheme + "）：\n" + sig);
+  }
+  const aapt = path.join(tc.buildTools, isWin ? "aapt.exe" : "aapt");
+  const badging = spawnSync(aapt, ["dump", "badging", finalApk], { encoding: "utf8", env, shell: isWin });
+  console.log(String(badging.stdout || "").split(/\r?\n/).slice(0, 3).join("\n"));
+  const dst = path.join(info.outDir, "手机安装包", info.name + "-Android.apk");
+  fs.copyFileSync(finalApk, dst);
+  fs.writeFileSync(path.join(info.outDir, ".version"), info.version + "\n");
+  console.log("[win-ci] Android APK：" + dst);
+}
+
+function taskRelease() {
+  const info = releaseInfo({ bump: true });
+  console.log("== 发布构建：版本 " + info.version + "（" + info.name + "）→ " + info.outDir);
+  ensureOutDirs(info.outDir);
+  taskTest();
+  cargo(["build", "--release", "--locked", "-p", "ekd5-cli"]);
+  taskPlayAll();
+  taskPlay();
+  taskWeb();
+  taskStage();
+  taskWebPkg();
+  taskRespack();
+  if (process.env.EKD5_SKIP_ANDROID === "1") {
+    console.log("[win-ci] 跳过 Android（EKD5_SKIP_ANDROID=1）");
+  } else if (androidToolchainOk()) {
+    taskAndroid();
+  } else {
+    console.log("[win-ci] 跳过 Android（本机缺少 JDK 17 / Android SDK / NDK / python 工具链）");
+  }
+  if (isWin && process.env.EKD5_SKIP_WINDOWS !== "1") taskPackage();
+  else if (!isWin) console.log("[win-ci] 跳过 Windows 安装包（非 Windows 主机）");
+  console.log("[win-ci] release 完成（" + process.platform + "）：" + info.outDir);
 }
 
 function taskCi() {
@@ -305,6 +585,10 @@ const tasks = {
   gate: taskGate,
   package: taskPackage,
   ci: taskCi,
+  webpkg: taskWebPkg,
+  respack: taskRespack,
+  android: taskAndroid,
+  release: taskRelease,
 };
 
 if (!tasks[task]) {

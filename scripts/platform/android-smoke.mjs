@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import net from "node:net";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { connectRawCDP } from "../../shell/tests/raw-cdp.mjs";
 
@@ -24,8 +24,8 @@ for (let i = 0; i < argv.length; i++) {
 const PKG = "com.ekd5.remake";
 const ZIP_NAME = "ekd5-smoke-data.zip";
 const SDK = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(os.homedir(), "android-sdk");
-const adbBin = process.env.ADB || path.join(SDK, "platform-tools", "adb");
-const emulatorBin = process.env.EMULATOR || path.join(SDK, "emulator", "emulator");
+const adbBin = process.env.ADB || path.join(SDK, "platform-tools", process.platform === "win32" ? "adb.exe" : "adb");
+const emulatorBin = process.env.EMULATOR || path.join(SDK, "emulator", process.platform === "win32" ? "emulator.exe" : "emulator");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const apk = path.resolve(args.apk || "");
 const zip = path.resolve(args.zip || "");
@@ -77,8 +77,17 @@ async function ensureDevice() {
     }
     await sleep(2000);
   }
-  try { process.kill(emu.pid); } catch (_) {}
+  stopEmulator(emu.pid);
   throw new Error("模拟器启动超时");
+}
+
+function stopEmulator(pid) {
+  try { tryAdb("emu", "kill"); } catch (_) {}
+  if (!pid) return;
+  try {
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"]);
+    else process.kill(pid);
+  } catch (_) {}
 }
 
 function httpJson(url) {
@@ -173,7 +182,7 @@ async function pickFileInDocumentsUi(fileName) {
       tap(file.x, file.y);
       if (process.env.EKD5_DEBUG) {
         await sleep(1500);
-        try { fs.writeFileSync("/tmp/ekd5-android-pick.png", execFileSync(adbBin, [...serialArgs, "exec-out", "screencap", "-p"])); } catch (_) {}
+        try { fs.writeFileSync(path.join(os.tmpdir(), "ekd5-android-pick.png"), execFileSync(adbBin, [...serialArgs, "exec-out", "screencap", "-p"])); } catch (_) {}
         console.log("[android-smoke][debug] after tap resumed: " + (tryAdb("shell", "dumpsys", "activity", "activities").split("\n").find((l) => l.includes("topResumedActivity")) || "").slice(0, 160));
       }
       return;
@@ -242,7 +251,7 @@ async function main() {
   } finally {
     tryAdb("forward", "--remove", "tcp:" + port);
     tryAdb("uninstall", PKG);
-    if (emuPid) { try { process.kill(emuPid); } catch (_) {} }
+    if (emuPid) stopEmulator(emuPid);
   }
 }
 main().catch((e) => { console.error("[android-smoke] FAIL:", e && e.stack || e); process.exit(1); });

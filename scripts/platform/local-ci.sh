@@ -11,6 +11,21 @@
 set -e
 cd "$(dirname "$0")/../.."
 export PATH="$HOME/.cargo/bin:$PATH"
+
+# Windows 优先：测试、Web 安装包、资源包、Android APK+冒烟、Windows 安装包都在 Windows 构建机上做；
+# 本机 macOS 只保留 macOS 安装包与原生冒烟（见 scripts/platform/win-release.mjs）。
+# Windows 不可达或设置 EKD5_LOCAL=1 时，按下面的原流程在本机执行全部步骤。
+if [ "${EKD5_LOCAL:-0}" != "1" ]; then
+  case "$(uname -s 2>/dev/null || echo unknown)" in
+    MINGW*|MSYS*|CYGWIN*)
+      exec node scripts/platform/win-ci.mjs release ;;
+    *)
+      if node scripts/platform/win-remote.mjs --probe >/dev/null 2>&1; then
+        exec node scripts/platform/win-release.mjs
+      fi ;;
+  esac
+fi
+
 ROOT="$PWD"
 DISTS="$ROOT/dists"
 TMP=${TMPDIR:-/tmp}

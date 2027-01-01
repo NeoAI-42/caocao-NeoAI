@@ -7,7 +7,7 @@
 //      → 任务结束后取回远端 dists/
 //   3. 未配置或全部不可达 → 本机执行同一任务（回退），并明确打印原因
 // 用法：node scripts/platform/win-remote.mjs <任务> [--local] [--probe]
-// 任务同 win-ci.mjs：doctor | test | web | stage | smoke | e2e | camp | play | play-all | gate | package | ci
+// 任务同 win-ci.mjs：doctor | test | web | stage | smoke | e2e | camp | play | play-all | gate | package | ci | webpkg | respack | android | release
 // 环境变量：EKD5_LOCAL=1 强制本机执行；EKD5_WIN_HOST / EKD5_WIN_DIR 见上。
 import fs from "node:fs";
 import path from "node:path";
@@ -136,7 +136,10 @@ async function acquireRemoteLock(host) {
 
 function runRemote(host) {
   console.log("[win-remote] 远端执行任务 " + task + " @ " + host + ":" + winDir);
-  const cmd = "cd " + q(winDir) + " && export PATH=\"$HOME/.cargo/bin:$PATH\" && node scripts/platform/win-ci.mjs " + task + "; code=$?; rm -rf .ekd5-win-lock; exit $code";
+  const fwd = ["EKD5_NAME", "EKD5_VERSION", "EKD5_TEST_BUILD", "EKD5_SKIP_ANDROID", "EKD5_SKIP_WINDOWS", "EKD5_LABEL", "EKD5_DATA_ZIP"]
+    .filter((k) => process.env[k] !== undefined && process.env[k] !== "")
+    .map((k) => k + "=" + q(process.env[k])).join(" ");
+  const cmd = "cd " + q(winDir) + " && export PATH=\"$HOME/.cargo/bin:$PATH\" && " + (fwd ? fwd + " " : "") + "node scripts/platform/win-ci.mjs " + task + "; code=$?; rm -rf .ekd5-win-lock; exit $code";
   const r = spawnSync("ssh", [...sshOpts, "-T", host, cmd], { stdio: "inherit", cwd: root });
   if (r.status !== 0) {
     console.error("[win-remote] 远端任务失败（退出码 " + r.status + "）");
@@ -165,7 +168,7 @@ async function main() {
       await syncData(picked.host);
     }
     runRemote(picked.host);
-    if (task === "package" || task === "ci") {
+    if (task === "package" || task === "ci" || task === "release") {
       const code = await fetchDists(picked.host);
       if (code !== 0) console.error("[win-remote] dists 取回失败（exit " + code + "）");
       else console.log("[win-remote] 已取回远端 dists/");

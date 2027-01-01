@@ -14,25 +14,27 @@ if (!fs.existsSync(file)) {
   process.exit(1);
 }
 let src = fs.readFileSync(file, "utf8");
+// tauri android init 在 Windows 上生成 CRLF 行尾，匹配/插入都要兼容 \r\n
+const block = [
+  "android {",
+  "    signingConfigs {",
+  "        getByName(\"debug\") {",
+  "            // 老系统和部分厂商安装器只认 v1（JAR）签名，只签 v2 会报“安装包未包含任何证书”",
+  "            enableV1Signing = true",
+  "            enableV2Signing = true",
+  "            enableV3Signing = true",
+  "        }",
+  "    }",
+  "",
+].join("\n");
 if (!src.includes("enableV1Signing")) {
-  const marker = "android {\n";
-  if (!src.includes(marker)) {
+  const marker = src.match(/android \{\r?\n/);
+  if (!marker) {
     console.error("未找到 android { 配置块：" + file);
     process.exit(1);
   }
-  const block = [
-    "android {",
-    "    signingConfigs {",
-    "        getByName(\"debug\") {",
-    "            // 老系统和部分厂商安装器只认 v1（JAR）签名，只签 v2 会报“安装包未包含任何证书”",
-    "            enableV1Signing = true",
-    "            enableV2Signing = true",
-    "            enableV3Signing = true",
-    "        }",
-    "    }",
-    "",
-  ].join("\n");
-  src = src.replace(marker, block);
+  const eol = marker[0].endsWith("\r\n") ? "\r\n" : "\n";
+  src = src.replace(marker[0], (eol === "\r\n" ? block.replace(/\n/g, "\r\n") : block) + eol);
   fs.writeFileSync(file, src);
   console.log("android signing: enabled v1 + v2 + v3");
 } else if (!src.includes("enableV3Signing")) {

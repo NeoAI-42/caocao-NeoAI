@@ -138,6 +138,10 @@ node scripts/platform/win-remote.mjs doctor    # 探测远端工具链/资料是
 node scripts/platform/win-remote.mjs gate      # 核心门禁：cargo test + CLI/WASM 构建 + E2E + 本阵基准 + 前两关（= premerge-ci.sh）
 node scripts/platform/win-remote.mjs smoke     # 浏览器层冒烟（npm --prefix shell run smoke:web）
 node scripts/platform/win-remote.mjs package   # Windows NSIS 安装包 + smoke-app.ps1 原生冒烟，产物 dists/… 取回本机
+node scripts/platform/win-remote.mjs webpkg    # Web 安装包：shell/dist 打包 → 解压 → package-e2e（T1–T4）
+node scripts/platform/win-remote.mjs respack   # 含高清素材的资源包（打包并校验条目/头像数量）
+node scripts/platform/win-remote.mjs android   # Android 冒烟包（模拟器）→ 模拟器冒烟 → arm64-only 发布 APK + 签名/库校验
+node scripts/platform/win-remote.mjs release   # 测试 + play-all/前两关 + Web/资源包 + Android + Windows 安装包（发布产物写入 dists/）
 node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-all）+ package
 ```
 
@@ -145,7 +149,8 @@ node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-a
 - 同步：`tar | ssh` 传输源码（排除 `data/`、`target/`、`shell/node_modules`、`shell/src-tauri/target`、`shell/dist`、`dists/` 等本地生成物；`.env.local`/`LOCAL.md` 不传）；远端缺 `data/DATA.E5` 等资料时自动从本机 `data/` 同步一份（排除 `hd_codex` 等派生目录，约 160MB），否则复用远端已有资料。`package`/`ci` 结束后把远端 `dists/` 取回本机同名目录。
 - Windows 侧兼容点：`scripts/build-web.sh` 在 Windows 不创建 `web/data` 符号链接（测试/打包显式传 `--data data`）；`scripts/guide-data.py` 无 `sips` 时只跳过头像缩放；`shell/tests/browser.mjs` 统一浏览器启动（Windows 用系统 Chrome/Edge，无头加 `--disable-gpu` 避免无头 GPU 画布 context lost 导致封面空白）；`play-first-two.mjs` 在 Windows 解析 `ekd5.exe`。
 - 并发与残留：同一远端工作目录用目录锁 `.ekd5-win-lock` 串行化（等待前一个任务，30 分钟未释放视为残留自动清理），避免两个 `cargo`/`tauri` 互相等文件锁；同步时清理 macOS 留下的 `._*`（AppleDouble）与 `.DS_Store`，否则 Windows 上 Rust/Tauri 构建会读到非 UTF-8 文件而失败。`package` 的 Windows 原生冒烟经计划任务投到当前登录用户的交互桌面执行（ssh 会话 0 里 WebView2 不渲染），改走 `smoke-app.ps1` 并把退出码写回临时文件。
-- `local-ci.sh` 的 macOS 通用包/build 与 Android 段仍在本机执行（macOS 段依赖 Xcode 工具链）；Windows 安装包可用 `win-remote.mjs package` 在 Windows 上本地构建，不必依赖 GitHub Actions。
+- 发布流程（`sh scripts/platform/local-ci.sh`）：配置了 Windows 构建机且可达时，本机 macOS 自动转 `scripts/platform/win-release.mjs`——测试、Web 安装包与 E2E、资源包、Android APK+模拟器冒烟、Windows 安装包+原生冒烟全部在 Windows 执行，Windows 产物 `dists/<版本目录>` 取回本机；本机只做 macOS arm64/x64 安装包与原生冒烟（macOS 无法在 Windows 构建），macOS 打包直接使用 Windows 产出的网页安装包解压为 `shell/dist`。Windows 没产出 APK（缺 Android 工具链）时自动回退本机 `win-ci.mjs android`；`EKD5_LOCAL=1` 或 Windows 全部不可达时走 `local-ci.sh` 原有的本机全流程。`local-ci.sh` 在 Windows（Git Bash）直接运行时执行 `win-ci.mjs release`。
+- Windows 构建机的 Android 工具链：JDK 17（`JAVA_HOME`）、Android SDK（`platforms;android-37.0`、`build-tools;35.0.0/36.0.0/37.0.0`、`platform-tools`、`emulator`）、NDK `27.2.12479018`、Rust 目标 `aarch64-linux-android` + `x86_64-linux-android`、AVD `ekd5test`（x86_64 镜像，WHPX 可用）。Windows 模拟器是 x86_64：冒烟包临时带 x86_64 原生库跑模拟器冒烟，发布 APK 仍只含 arm64-v8a（与 Mac 端产物要求一致，校验 v1/v2/v3 签名、库清单与 aapt badging）。Gradle Wrapper 原地址 `services.gradle.org` 在 Windows 构建机不可达时自动切到 `EKD5_GRADLE_MIRROR`（默认腾讯云镜像，只改 `gen/android` 临时文件，不进仓库）。
 
 ## 10.7 已知限制 / 待办
 
