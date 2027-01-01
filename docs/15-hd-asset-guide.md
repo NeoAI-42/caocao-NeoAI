@@ -9,10 +9,14 @@
 ## 1. 快速流程
 
 1. 运行 `python3 scripts/hd/export_for_ai.py --data data --out data/hd_ai_src --scale 4`：把全部原版图片解成标准 PNG（套好调色板、透明/帧带已处理），并生成 `catalog.json` / `README.md`（第 6 节）。
-2. 把导出的 PNG（`images/<key>.png`；帧带还可给 `frames/<key>/NN.png`）交给其他 AI/超分生成高清图（第 5 节约束）。
-3. 收回 AI 生成的图片（镜像目录：`images/<key>.png` 或 `frames/<key>/NN.png`），运行 `python3 scripts/hd/import_ai_hd.py --catalog data/hd_ai_src/catalog.json --in <输出目录> --hd data/hd`：
-   自动校验尺寸/倍率、逐帧拼回整条帧带、登记 `data/hd/manifest.json`。也可以手动放图写 manifest。
-4. 对照原图核对导出结果。
+2. 把导出的 PNG（`images/<key>.png`；帧带还可给 `frames/<key>/NN.png`）交给其他 AI/超分重绘（第 5 节约束）。重绘分两种：
+   - **高清型**（`mode=hd`）：输出像素 = 逻辑尺寸 × 整数倍（如 4x/8x），走高清渲染，画质更高但有渲染负担；
+   - **原样型**（`mode=same`）：输出像素 = 逻辑尺寸 × 1（与素材同尺寸，不放大），走原版渲染，不增加渲染负担。
+   两种产物都只进 `data/hd/` 高清库，原版 `data/` 不动；运行时按素材键“有就用、没有就回退原版”。
+3. 收回 AI 生成的图片（镜像目录：`images/<key>.png` 或 `frames/<key>/NN.png`）：先运行 `python3 scripts/hd/compare_ai_hd.py --catalog data/hd_ai_src/catalog.json --in <输出目录> --out data/hd_review`，生成「左原版 / 右重绘」并排对比图供人工审核（`data/hd_review/<类别>-NN.png` 与 `index.json`，index 里记下每个素材识别出的 `mode/scale`）。
+4. 审核通过后运行 `python3 scripts/hd/import_ai_hd.py --catalog data/hd_ai_src/catalog.json --in <输出目录> --hd data/hd`：
+   自动校验尺寸/倍率、逐帧拼回整条帧带、登记 `data/hd/manifest.json`（`files[].mode` 记录 `same`/`hd`）。也可用 `--keys a,b` 只导入通过的素材。也可以手动放图写 manifest。
+5. 对照原图核对导出结果。
 6. `cargo test --workspace --locked`。
 
 ## 2. 清单与键名
@@ -62,7 +66,8 @@
 ```
 
 - `w/h` 是**素材原始逻辑尺寸**（整条帧带/整张图），`files[].w/h` 是高清文件实际像素（必须 = w×scale、h×scale，写入清单前核对）。
-- 文件可以是 PNG / WebP / JPG，路径相对 data/hd/。运行时只加载 face/0 到 face/227 的首个文件。其他类别用于素材准备。
+- 文件可以是 PNG / WebP / JPG，路径相对 data/hd/。运行时目前只加载 face/0 到 face/227 的首个文件（其它类别的运行时高清加载待接入）。
+- `files[].mode` 标记素材类型：`same` = 原样型（scale=1，与素材同尺寸的 AI 重绘，不放大、不增加渲染负担）；`hd` = 高清型（scale>1，放大重绘）。
 
 ## 3. 原版素材目录（取原素材看这里）
 
@@ -168,6 +173,7 @@ LS12 压缩包用 `scripts/hd/export_source.py` 里的 `ls12_entries` / `ls12_un
 
 1. **先导出正确颜色的源图**：索引色素材必须套对应调色板（`SPALET.E5[map]` / `PMPALET.E5[story]` / `LOGO_P.E5[...]` / 图标自带 768 字节 RGB 调色板），透明索引 0 置 alpha 0。`scripts/hd/export_source.py` 可导出图标与战斗地图，其它类可用同文件里的 `ls12_unpack` + `screen_palette` 快速导出。
 2. **保持几何布局 1:1**：宽高、帧数、每帧格子必须与第 3 节完全一致；不裁边、不加边、不重排帧、不把多帧合成一张。输出像素尺寸必须等于 manifest 里 `w*scale × h*scale`。
+   支持两种输出：**高清型**（scale 为整数 >1，放大重绘）与**原样型**（scale=1，与素材同逻辑尺寸完全一致、不放大，只重绘画面，不增加渲染负担）。
 3. **不要在图里画文字/UI**：游戏文字由引擎/Web 另行绘制；不要把状态图标/光标/血条画进地图或人物。
 4. **保留透明与基线**：单位/PMAPOBJ/MARK 图标保留透明背景与人物脚底基线；地图/头像/面板/背景不透明；队伍条每个帧格内不要越界。
 5. **战斗地图不画城门**：城门是独立 `gate/<n>` 叠加；地图画城门会重复。
@@ -210,9 +216,17 @@ data/hd_ai_src/
 
 - 整张：`<in>/images/<key>.png`（或直接 `<in>/<key>.png`）
 - 帧带逐帧：`<in>/frames/<key>/00.png ... NN.png`
-  宽高必须是逻辑尺寸的统一整数倍（如 48×48 → 192×192，即 4x）；比例不符/帧数不符会被报出来并跳过该键。
+  宽高必须是逻辑尺寸的统一倍率（1 = 原样型；整数 N>1 = 高清型，如 48×48 → 192×192 即 4x）；比例不符/帧数不符会被报出来并跳过该键。
 
-然后：
+两种类型都由输出尺寸自动识别：逻辑尺寸的 1 倍 = 原样型（`same`，不放大），整数倍 N>1 = 高清型（`hd`）。
+
+先跑对比图审核（左原版 / 右重绘，按类别分页输出到 `data/hd_review/`）：
+
+```sh
+python3 scripts/hd/compare_ai_hd.py --catalog data/hd_ai_src/catalog.json --in data/hd_ai_out --out data/hd_review
+```
+
+人工确认对比图后，再导入（可加 `--keys face/0,unit_mov/0` 只导入通过审核的键）：
 
 ```sh
 python3 scripts/hd/import_ai_hd.py --catalog data/hd_ai_src/catalog.json --in data/hd_ai_out --hd data/hd

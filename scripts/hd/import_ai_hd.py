@@ -4,6 +4,10 @@
 用法:
   python3 scripts/hd/import_ai_hd.py --catalog data/hd_ai_src/catalog.json --in <AI输出目录> --hd data/hd
 
+支持两种 AI 重绘产物（按输出尺寸自动识别）：
+  - 高清型（mode=hd）：输出像素 = 逻辑尺寸 × N（N>1，如 4x/8x）
+  - 原样型（mode=same）：输出像素 = 逻辑尺寸 × 1（与素材同尺寸，不放大，走原版渲染，不增加渲染负担）
+
 支持两种回传布局（与导出目录同名）：
   <in>/images/<key>.png|webp|jpg    整张图（宽高为逻辑尺寸的整数/统一倍率）
   <in>/frames/<key>/00.png ...      多帧帧带的逐帧图（同倍率，按 00..NN 顺序；会自动纵向拼成整条帧带）
@@ -43,12 +47,14 @@ def main():
     ap.add_argument('--in', dest='indir', default='data/hd_ai_out')
     ap.add_argument('--hd', default='data/hd')
     ap.add_argument('--only', default='')
+    ap.add_argument('--keys', default='', help='只处理这些素材键（逗号分隔）；默认全部')
     ap.add_argument('--dry-run', action='store_true')
     a = ap.parse_args()
     cat_path, indir, hd = Path(a.catalog), Path(a.indir), Path(a.hd)
     cat = json.loads(cat_path.read_text('utf-8'))
     assets = cat.get('assets', {})
     only = {x.strip() for x in a.only.split(',') if x.strip()}
+    keys = {x.strip() for x in a.keys.split(',') if x.strip()}
     hd.mkdir(parents=True, exist_ok=True)
     man_path = hd / 'manifest.json'
     man = json.loads(man_path.read_text('utf-8')) if man_path.exists() else {
@@ -58,8 +64,10 @@ def main():
     }
     man.setdefault('assets', {})
     updated, skipped, errors = 0, 0, []
+    same_n = hd_n = 0
     for key, rec in assets.items():
         if only and rec.get('kind') not in only and key.split('/')[0] not in only: continue
+        if keys and key not in keys: continue
         w, h = int(rec['w']), int(rec['h'])
         frames = int(rec.get('frames', 1) or 1)
         fw, fh = int(rec.get('frame_w', w)), int(rec.get('frame_h', h))
@@ -92,6 +100,9 @@ def main():
             if scale < 1:
                 raise ValueError(f'输出比原图小({scale:.2f}x)，不适合作为高清素材')
             iw2, ih2 = out_img.size
+            mode = 'same' if abs(scale - 1.0) <= 1e-6 else 'hd'
+            if mode == 'same' and (iw2 != w or ih2 != h):
+                raise ValueError(f'原样型输出尺寸须等于逻辑尺寸 {w}x{h}，实际 {iw2}x{ih2}')
             rel = f'ai/{key}.{ext}'
             dest = hd / rel
             if not a.dry_run:
@@ -107,16 +118,18 @@ def main():
                         out_img.save(dest, 'JPEG', quality=95)
                 entry = man['assets'].setdefault(key, {'w': w, 'h': h, 'files': []})
                 entry['w'], entry['h'] = w, h
-                files = [f for f in entry.get('files', []) if abs(float(f.get('scale', 0)) - scale) > 1e-4]
-                files.append({'scale': round(scale, 4), 'w': iw2, 'h': ih2, 'file': rel})
+                files = [f for f in entry.get('files', []) if abs(float(f.get('scale', 0)) - scale) > 1e-4 and f.get('file') != rel]
+                files.append({'scale': round(scale, 4), 'w': iw2, 'h': ih2, 'file': rel, 'mode': mode})
                 files.sort(key=lambda f: float(f.get('scale', 0)))
                 entry['files'] = files
             updated += 1
+            if mode == 'same': same_n += 1
+            else: hd_n += 1
         except Exception as e:
             errors.append(f'{key}: {e}')
     if not a.dry_run and updated:
         man_path.write_text(json.dumps(man, ensure_ascii=False, indent=1), 'utf-8')
-    print(f'imported={updated} skipped={skipped} errors={len(errors)}' + (' (dry-run)' if a.dry_run else ''))
+    print(f'imported={updated} (hd={hd_n} same={same_n}) skipped={skipped} errors={len(errors)}' + (' (dry-run)' if a.dry_run else ''))
     for e in errors[:30]: print('  ERROR', e)
     if len(errors) > 30: print(f'  ... 其余 {len(errors) - 30} 个错误省略')
     sys.exit(1 if errors else 0)

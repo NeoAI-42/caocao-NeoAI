@@ -404,7 +404,9 @@ class Exporter:
 - `images/<key>.png`：整张参考图（RGBA，已套调色板；透明素材索引 0 为透明）。
 - `frames/<key>/NN.png`：多帧帧带拆出的单帧（如果生成时按帧出图，可逐帧返回）。
 - `catalog.json`：每个键的 `w/h`（逻辑尺寸）、`frames/frame_w/frame_h`、`file`、调色板与用途。
-- 导出倍率：{self.scale}x（最近邻）；返回图片建议保持相同宽高比、按整数倍率输出（例如 4x = 宽高×4）。
+- 导出倍率：{self.scale}x（最近邻）；返回图片有两种合法类型：
+  * 高清型（hd）：保持相同宽高比、按整数倍率输出（例如 4x = 宽高×4），走高清渲染；
+  * 原样型（same）：与逻辑尺寸 1:1 相同（不放大），走原版渲染、不增加渲染负担。
 - 调色板：画面调色板默认 `{self.pal_label(self.screen_key, self.screen_idx)}`；剧情人物 `{self.pal_label(self.story_key, self.story_idx)}`；
   战斗地图/缩略图用各自 `SPALET.E5[地图号]`；剧情背景用各自 `PMPALET.E5[序号]`；标题/GameOver 用 `LOGO_P.E5`。
 - 演出（meff/mcall）图是按帧映射的源色参考，真实播放会与地图底色做叠加/混合，颜色可能略有差异。
@@ -414,13 +416,20 @@ class Exporter:
 {usage_lines}
 
 生成后回传：把图片按 `images/<key>.png` 同名（或 `frames/<key>/NN.png` 逐帧）放到输出目录，
-在仓库根目录运行：
+先跑对比图审核（左原版 / 右重绘，按类别分页）：
+
+```sh
+python3 scripts/hd/compare_ai_hd.py --catalog <本目录>/catalog.json --in <生成图片目录> --out data/hd_review
+```
+
+人工看过修订后的对比图后，在仓库根目录运行：
 
 ```sh
 python3 scripts/hd/import_ai_hd.py --catalog <本目录>/catalog.json --in <生成图片目录> --hd data/hd
 ```
 
 即可自动校验/拼帧并登记到 `data/hd/manifest.json`（不会提交任何原版图）。
+manifest 的 `files[].mode` 记下类型：`same`（原样型，scale=1）或 `hd`（高清型，scale>1）。
 '''
         (self.out / 'README.md').write_text(readme, 'utf-8')
 
