@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "ekd5"
-version = "1.0.10"
+version = "1.0.11"
 dependencies = [
  "encoding_rs",
  "serde",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "ekd5-cli"
-version = "1.0.10"
+version = "1.0.11"
 dependencies = [
  "ekd5",
  "encoding_rs",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "ekd5-web"
-version = "1.0.10"
+version = "1.0.11"
 dependencies = [
  "ekd5",
 ]
