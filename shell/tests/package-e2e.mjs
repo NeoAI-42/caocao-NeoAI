@@ -437,8 +437,14 @@ async function main() {
     need(opened, '点击攻略按钮未打开攻略浮层');
     const growthTab = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.querySelector('#tabs button[data-tab="growth"]'); if (!b) return false; b.click(); return true; });
     need(growthTab, '攻略浮层找不到成长页签');
-    const meritGuide = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const v = sh && sh.getElementById('view'); return !!(v && v.textContent.includes('功勋模式')); }), 5000);
-    need(meritGuide, '攻略成长页缺少功勋模式说明');
+    const growthSubtabs = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const bs = [...sh.querySelectorAll('#view button[data-growth-tab]')]; return bs.length ? bs.map((b) => b.textContent.trim()) : null; }), 5000);
+    need(growthSubtabs.includes('炼果模式') && growthSubtabs.includes('功勋模式'), '攻略成长页缺少炼果/功勋子页签: ' + JSON.stringify(growthSubtabs));
+    const fruitGuide = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const v = sh && sh.getElementById('view'); return !!(v && v.textContent.includes('五维与能力档') && v.textContent.includes('炼果与能力成长')); }), 5000);
+    need(fruitGuide, '攻略炼果子页缺少原版成长说明');
+    const meritSubTab = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.querySelector('#view button[data-growth-tab="merit"]'); if (!b) return false; b.click(); return true; });
+    need(meritSubTab, '攻略成长页找不到功勋模式子页签');
+    const meritGuide = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const v = sh && sh.getElementById('view'); return !!(v && v.textContent.includes('不是原版能力') && v.textContent.includes('怎么开') && v.textContent.includes('怎么加') && v.textContent.includes('在哪用') && v.textContent.includes('详细规则')); }), 5000);
+    need(meritGuide, '攻略功勋子页缺少新手速览或非原版说明');
     const trainerTab = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.querySelector('#tabs button[data-tab="trainer"]'); if (!b) return false; b.click(); return true; });
     need(trainerTab, '攻略浮层找不到金手指页签');
     const trainerGuide = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const v = sh && sh.getElementById('view'); return !!(v && v.textContent.includes('入口在哪') && v.textContent.includes('能改什么') && v.textContent.includes('怎么打开')); }), 5000);

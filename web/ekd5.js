@@ -970,7 +970,7 @@
   ];
   const settingGroupHelp = {
     sound: "开启“与其他应用混音”后，会与 YouTube 等其他应用的声音同时播放。\niPhone 开启混音时，若打开静音开关，游戏声音也会静音。",
-    play: "“按住快进”按钮：点击切换战斗速度，按住可快进对话（F 键切换速度，R 键按住快进）。自动推进对话只影响对话与字幕等待。\n每回合自动存档默认开启：每次轮到曹操军时自动保存一个存档（最多300个，从999号槽往回存，存满后覆盖最早的自动存档，不会覆盖手动存档）。\n功勋模式只对之后开始的新游戏生效，旧存档不受影响；开启后战斗胜利获得共享功勋，可在本阵“功勋分配”中手动提升武将能力。\n金手指仅用于修改存档，未修改时不生效：偏好开启只会在未修改存档的本阵显示入口；一旦做过修改，该存档自动变为已修改（开）并始终保留入口。",
+    play: "“按住快进”按钮：点击切换战斗速度，按住可快进对话（F 键切换速度，R 键按住快进）。自动推进对话只影响对话与字幕等待。\n每回合自动存档默认开启：每次轮到曹操军时自动保存一个存档（最多300个，从999号槽往回存，存满后覆盖最早的自动存档，不会覆盖手动存档）。\n功勋模式不是原版能力，是本项目新增的可选养成方式，只对之后开始的新游戏生效，旧存档不受影响；开启后战斗胜利获得共享功勋，可在本阵“功勋分配”中手动提升武将能力。\n金手指仅用于修改存档，未修改时不生效：偏好开启只会在未修改存档的本阵显示入口；一旦做过修改，该存档自动变为已修改（开）并始终保留入口。",
     display: "“铺满”会把 4:3 画面拉伸填满屏幕；切换屏幕方向会立即重新布局。",
   };
   const devBuild = () => BUILD_VER === "dev" || new URLSearchParams(location.search).has("dev");
@@ -1662,23 +1662,24 @@
   confirmOk.addEventListener("click", () => finishConfirm(true));
   confirmCancel.addEventListener("click", () => finishConfirm(false));
   confirmOverlay.addEventListener("pointerdown", (e) => { if (e.target === confirmOverlay) finishConfirm(false); });
-  function openGuideTab(tab) {
+  function openGuideTab(tab, growth) {
     if (sndOpen) openSnd(false);
     if (guideOpen) return;
     guideOpen = true;
     refreshPause();
-    window.Ekd5Guide.openAt(host, tab, () => { guideOpen = false; refreshPause(); restoreFocus(); });
+    window.Ekd5Guide.openAt(host, tab, () => { guideOpen = false; refreshPause(); restoreFocus(); }, growth);
   }
   function showMeritOnboarding() {
     askConfirm([
-      "功勋模式已开启（只对之后新开的游戏生效，旧存档不受影响）",
+      "功勋模式已开启（不是原版能力，是本项目新增的可选养成方式）",
+      "只对之后新开的游戏生效，旧存档不受影响。",
       "",
       "是什么：战斗胜利获得全队共享的“功勋”，可在本阵手动给武将加能力，是吃果之外的新养成方式。",
       "功勋怎么来：每次战斗胜利结算一次（失败、撤退、超时不发）。",
       "入口在哪：进入本阵后按 Esc（手机点右侧「菜单」按钮）打开本阵菜单，选择「功勋分配」。",
       "怎么加：选武将 → 选能力（武力/统率/智力/敏捷/运气）→ 用「+1 / +5 / 下一档 / 最大可用」加点 → 点「确定」提交。点「返回」不提交不扣功勋；「重置本武将」会返还已投入的功勋。",
       "规则：1 个内部能力点 = 面板 +2，基础值最高 50（面板 100），越加越贵。",
-    ].join("\n"), { okText: "查看攻略", cancelText: "知道了" }).then((ok) => { if (ok) openGuideTab("growth"); });
+    ].join("\n"), { okText: "查看攻略", cancelText: "知道了" }).then((ok) => { if (ok) openGuideTab("growth", "merit"); });
   }
   function showTrainerOnboarding() {
     askConfirm([
