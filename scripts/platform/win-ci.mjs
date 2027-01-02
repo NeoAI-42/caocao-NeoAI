@@ -254,6 +254,11 @@ function taskPlayAll() {
   run(bin, ["play-all", "data", out, "40000000"]);
 }
 
+function taskCombos() {
+  console.log("== 全组合基准（原版 / 功勋 / 金手指×原版 / 金手指×功勋；全分支通关、宝物道具、人物加入）");
+  nodeScript("scripts/platform/premerge-combos.mjs", ["--out", path.join(tmp, "combos")]);
+}
+
 function taskGate() {
   taskTest();
   console.log("== [2] 构建 CLI 与 Web WASM");
@@ -262,6 +267,7 @@ function taskGate() {
   taskE2e();
   taskCamp();
   taskPlay();
+  taskCombos();
   console.log("[win-ci] 核心功能基准全部通过（" + process.platform + "）");
 }
 
