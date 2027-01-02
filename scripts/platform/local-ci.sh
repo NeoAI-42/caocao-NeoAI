@@ -4,6 +4,7 @@
 # 可选环境变量：
 #   EKD5_DATA_ZIP=/path/data.zip    测试用资料包（不设置时自动打包本地 data/）
 #   EKD5_SKIP_ANDROID=1             跳过 Android 构建
+#   EKD5_SKIP_IOS=1                 跳过 macOS 上的 iOS 构建与模拟器完整冒烟
 #   EKD5_TEST_BUILD=1               强制按测试包构建（非 main 分支默认即为测试包）
 # 分支测试包：在非 main 分支运行时不改版本号，产物名带 -test-<分支>-<短哈希>，输出到 dists/test/；
 # main 分支运行才递增版本号并把正式包写入 dists/。GitHub Actions 仍只在 main/标签构建并发布。
@@ -173,6 +174,18 @@ else
   echo "跳过 macOS 包（非 macOS 主机）"
 fi
 
+IOS_PID=""
+if [ "$(uname -s)" = "Darwin" ] && [ "${EKD5_SKIP_IOS:-0}" != "1" ]; then
+  (
+    set -e
+    EKD5_IOS_OUT_DIR="$OUT_DIR/手机安装包" EKD5_IOS_PREFIX="$NAME" EKD5_IOS_SKIP_WEB=1 sh scripts/platform/ios-device.sh build
+    EKD5_IOS_SKIP_WEB=1 sh scripts/platform/ios-device.sh smoke "$DATA_ZIP"
+  ) > "$STAGE/ios.log" 2>&1 &
+  IOS_PID=$!
+else
+  echo "跳过 iOS（非 macOS 或 EKD5_SKIP_IOS=1）"
+fi
+
 ANDROID_PID=""
 if [ "$ANDROID_OK" = "1" ]; then
   (
@@ -207,11 +220,13 @@ FAIL=0
 if ! wait "$WEB_PID"; then FAIL=1; fi
 if ! wait "$RES_PID"; then FAIL=1; fi
 if [ -n "$MAC_PID" ] && ! wait "$MAC_PID"; then FAIL=1; fi
+if [ -n "$IOS_PID" ] && ! wait "$IOS_PID"; then FAIL=1; fi
 if [ -n "$ANDROID_PID" ] && ! wait "$ANDROID_PID"; then FAIL=1; fi
 
 echo "== [5/5] 汇总日志"
 grep -E 'ALL PASS|PASS T[123]|smoke PASS|FAIL|Error|错误' "$STAGE/web.log" | tail -8 || true
 if [ -n "$MAC_PID" ]; then grep -E 'smoke PASS|FAIL' "$STAGE/mac.log" | tail -4 || true; fi
+if [ -n "$IOS_PID" ]; then grep -E 'smoke PASS|冒烟|FAIL|错误' "$STAGE/ios.log" | tail -6 || true; fi
 if [ -n "$ANDROID_PID" ]; then grep -E 'ALL PASS|PASS T[123]|smoke PASS|FAIL' "$STAGE/android.log" | tail -8 || true; fi
 grep -E 'resource pack PASS|资源包|FAIL' "$STAGE/res.log" | tail -4 || true
 
@@ -219,6 +234,7 @@ if [ "$FAIL" = "1" ]; then
   echo "---- 失败阶段日志 ----"
   if [ -f "$STAGE/web.log" ]; then echo "[web]"; tail -40 "$STAGE/web.log"; fi
   if [ -n "$MAC_PID" ] && [ -f "$STAGE/mac.log" ]; then echo "[mac]"; tail -40 "$STAGE/mac.log"; fi
+  if [ -n "$IOS_PID" ] && [ -f "$STAGE/ios.log" ]; then echo "[ios]"; tail -60 "$STAGE/ios.log"; fi
   if [ -n "$ANDROID_PID" ] && [ -f "$STAGE/android.log" ]; then echo "[android]"; tail -60 "$STAGE/android.log"; fi
   if [ -f "$STAGE/res.log" ]; then echo "[resources]"; tail -20 "$STAGE/res.log"; fi
   if [ -n "$EMU_PID" ]; then kill "$EMU_PID" 2>/dev/null || true; fi

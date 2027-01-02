@@ -5,9 +5,13 @@
 #   sh scripts/platform/ios-device.sh signed          用 Apple 开发团队自动签名，产出 development IPA
 #   sh scripts/platform/ios-device.sh install [UDID]  签名构建并安装到已连接的 iPhone（macOS 13+）
 #   sh scripts/platform/ios-device.sh device          列出已连接的 iOS 设备
+#   sh scripts/platform/ios-device.sh smoke [data.zip] 模拟器完整冒烟：全新安装→导入资料→读档→渲染→存档→重读
 # 环境变量：
 #   EKD5_IOS_TEAM（或 APPLE_DEVELOPMENT_TEAM）  Apple 开发团队 ID；未设置时从本机 Apple Development 证书推断
-# 产物写入 dists/iOS/。
+#   EKD5_IOS_OUT_DIR / EKD5_IOS_PREFIX     覆盖产物目录 / 文件名前缀（发版流程用）
+#   EKD5_IOS_SKIP_WEB=1                    复用已有 shell/dist，不重新构建前端（发版流程用）
+#   EKD5_DATA_ZIP                           smoke 使用的资料包（也可作为第二个参数传入）
+# 产物默认写入 dists/iOS/。
 set -e
 cd "$(dirname "$0")/../.."
 ROOT="$PWD"
@@ -17,8 +21,10 @@ export LANG="${LANG:-en_US.UTF-8}"
 
 MODE="${1:-build}"
 MODE_ARG="${2:-}"
-OUT_DIR="$ROOT/dists/iOS"
+OUT_DIR="${EKD5_IOS_OUT_DIR:-$ROOT/dists/iOS}"
 TMP=""
+VERSION=""
+OUT_PREFIX=""
 cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }
 trap cleanup EXIT HUP INT TERM
 
@@ -44,15 +50,27 @@ check_tools() {
   need_command rustup "请先安装 Rust（https://rustup.rs）"
   need_command cargo "请先安装 Rust（https://rustup.rs）"
   need_command node "请先安装 Node 22+"
-  if ! rustup target list --installed 2>/dev/null | grep -q '^aarch64-apple-ios$'; then
-    info "安装 Rust iOS 真机目标 aarch64-apple-ios"
-    rustup target add aarch64-apple-ios
-  fi
+  for TARGET in aarch64-apple-ios aarch64-apple-ios-sim; do
+    if ! rustup target list --installed 2>/dev/null | grep -q "^$TARGET$"; then
+      info "安装 Rust iOS 目标 $TARGET"
+      rustup target add "$TARGET"
+    fi
+  done
+}
+
+ensure_version() {
+  [ -n "$VERSION" ] || VERSION="${EKD5_VERSION:-$(node scripts/platform/version.mjs show)}"
+  [ -n "$OUT_PREFIX" ] || OUT_PREFIX="${EKD5_IOS_PREFIX:-曹操传原版-高清重置-v$VERSION}"
 }
 
 build_web() {
-  VERSION="$(node scripts/platform/version.mjs show)"
+  ensure_version
   export EKD5_VERSION="$VERSION"
+  if [ "${EKD5_IOS_SKIP_WEB:-0}" = "1" ]; then
+    [ -f shell/dist/index.html ] || die "EKD5_IOS_SKIP_WEB=1 但 shell/dist 不存在"
+    info "复用已有 shell/dist（EKD5_IOS_SKIP_WEB=1）"
+    return
+  fi
   info "构建前端并组装 shell/dist（版本 $VERSION）"
   sh scripts/build-web.sh
   node scripts/platform/stage.mjs
@@ -95,10 +113,11 @@ verify_ipa() {
 collect_ipa() {
   LABEL="$1"
   IS_SIGNED="$2"
+  ensure_version
   IPA="$(find shell/src-tauri/gen/apple/build -type f -name '*.ipa' | head -1)"
   [ -n "$IPA" ] || die "构建成功但未找到 IPA（gen/apple/build）"
   mkdir -p "$OUT_DIR"
-  OUT="$OUT_DIR/曹操传原版-高清重置-v$VERSION-iOS-$LABEL.ipa"
+  OUT="$OUT_DIR/$OUT_PREFIX-iOS-$LABEL.ipa"
   cp "$IPA" "$OUT"
   verify_ipa "$OUT" "$IS_SIGNED"
   info "已输出：$OUT"
@@ -130,6 +149,24 @@ build_signed() {
   info "使用开发团队 $TEAM 自动签名构建 iOS 真机应用（arm64，release）"
   (cd shell && CI=true APPLE_DEVELOPMENT_TEAM="$TEAM" npx tauri ios build --target aarch64 --export-method debugging --ci)
   collect_ipa "开发签名" 1
+}
+
+smoke_simulator() {
+  check_tools
+  prepare_project
+  ZIP="$MODE_ARG"
+  [ -n "$ZIP" ] || ZIP="${EKD5_DATA_ZIP:-}"
+  if [ -z "$ZIP" ]; then
+    [ -f data/DATA.E5 ] || die "缺少资料包：传入 zip（smoke <data.zip>）、设置 EKD5_DATA_ZIP，或在仓库根目录准备 data/"
+    TMP="$(mktemp -d "${TMPDIR:-/tmp}/ekd5-ios-smoke.XXXXXX")"
+    ZIP="$TMP/ekd5-smoke-data.zip"
+    info "打包资料 data/ → $ZIP"
+    (cd data && zip -qr "$ZIP" . -x '.*' 'hd_ai_src/*' 'hd_ai_out/*' 'hd_src/*' 'hd_preview/*' 'hd_codex/*' 'hd_handoff/*' 'codex_hd_test/*')
+  fi
+  build_web
+  info "构建 iOS 模拟器应用（arm64，Debug）"
+  (cd shell && CI=true npx tauri ios build --debug --target aarch64-sim --no-sign --ci)
+  node scripts/platform/ios-smoke.mjs --zip "$ZIP" --label ios
 }
 
 connected_devices() {
@@ -184,8 +221,9 @@ case "$MODE" in
   signed) build_signed ;;
   install) install_device ;;
   device) xcrun devicectl list devices ;;
+  smoke) smoke_simulator ;;
   -h|--help|help)
-    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     ;;
-  *) die "未知模式：$MODE（可用：build / signed / install / device）" ;;
+  *) die "未知模式：$MODE（可用：build / signed / install / device / smoke）" ;;
 esac

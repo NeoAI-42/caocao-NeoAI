@@ -24,8 +24,8 @@ function run(cmd, args, opts = {}) {
   if (r.status !== 0) fail(cmd + " " + args.join(" ") + " 失败（退出码 " + r.status + "）");
   return r;
 }
-function runShell(cmdline, cwd) {
-  const r = spawnSync(cmdline, { shell: true, stdio: "inherit", cwd });
+function runShell(cmdline, cwd, env) {
+  const r = spawnSync(cmdline, { shell: true, stdio: "inherit", cwd, env: env ? { ...process.env, ...env } : process.env });
   if (r.error) fail("无法执行 " + cmdline + "：" + r.error.message);
   if (r.status !== 0) fail(cmdline + " 失败（退出码 " + r.status + "）");
 }
@@ -185,6 +185,14 @@ function buildMacPackages() {
     const dmg = path.join(outDir, "电脑安装包", name + "-" + LABEL + ".dmg");
     run("sh", [path.join(root, "scripts", "platform", "make-dmg.sh"), appPath, dmg, "曹操传原版-高清重置"]);
     run("sh", [path.join(root, "scripts", "platform", "smoke-app.sh"), appBin, dataZip, "macos-" + ARCH]);
+  }
+  if (process.env.EKD5_SKIP_IOS === "1") {
+    console.log("[release] 跳过 iOS 模拟器冒烟（EKD5_SKIP_IOS=1）");
+  } else {
+    console.log("[release] iOS 真机 IPA 构建 + 模拟器完整冒烟 @" + el());
+    const iosEnv = { EKD5_IOS_OUT_DIR: path.join(outDir, "手机安装包"), EKD5_IOS_PREFIX: name, EKD5_IOS_SKIP_WEB: "1" };
+    runShell("sh scripts/platform/ios-device.sh build", root, iosEnv);
+    runShell("sh scripts/platform/ios-device.sh smoke " + q(ensureDataZip()), root, iosEnv);
   }
   if (!process.env.EKD5_DATA_ZIP) fs.rmSync(dataZip, { force: true });
   macBuilt = true;

@@ -81,7 +81,7 @@ T1–T3b 在打包后的应用上进行黑盒测试。T4 和 T5 使用共用游�
 | macOS | Intel 与 Apple Silicon 通用包 | 两种架构真机均通过原生冒烟测试 |
 | Windows x64 | 桌面安装包 | 真机安装成功，T1–T3b 通过 |
 | Android | debug APK | Android 14 模拟器通过 T1–T3b，仅验证了模拟器 |
-| iOS | arm64 真机 IPA（未签名 / 开发签名） | 已用 Xcode 27.3 构建并无签名 IPA 包结构校验；真机签名安装需 Apple 开发团队与 iPhone，尚未实测 |
+| iOS | arm64 真机 IPA（未签名 / 开发签名） | Xcode 27.3 构建成功；iOS 27.3 模拟器（iPhone 18 Pro）完整冒烟通过（导入资料/读档/渲染/存档/重读）；真机签名安装需 Apple 开发团队与 iPhone，尚未实测 |
 
 macOS 和 Windows 构建未签名，macOS 包尚未公证。Android 调试包使用 debug 签名，发布签名尚未配置。iOS 真机 IPA 默认未签名，需用 Xcode 或自签工具签名（免费 Apple ID 的个人团队也可，7 天有效）。
 

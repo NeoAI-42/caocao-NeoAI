@@ -77,6 +77,7 @@ scripts/platform/
   - Web 包：解压最终 zip 后用 `package-e2e --mode web` 验证封面/开始/交互/存读档/存档导入导出（T1–T3c）。
   - 桌面原生包（macOS/Windows）：先解压或静默安装最终包，再执行 `scripts/platform/smoke-app.sh`（Windows 用 `smoke-app.ps1`）：全新数据目录 + 导入资料包 → 进入游戏渲染 → 读取夹具存档 → 保存 → 再读取。
   - Android：`scripts/platform/android-smoke.mjs` 在模拟器/设备上卸载重装 APK → 首次启动通过系统文件选择器导入资料包 → 重载后跑 `package-e2e --mode raw`（开始/交互/存读档/存档导入导出 T1–T3c）。
+  - iOS：在 macOS 上构建未签名 arm64 真机 IPA（放入版本目录 `手机安装包/`），随后 `scripts/platform/ios-smoke.mjs` 在 arm64 iOS 模拟器上全新安装 → 自动导入资料包 → 读基准存档并渲染 → 存档落盘回读 → 重读渲染；判定使用 `EKD5_REQUIRE_DATA=1` + `EKD5_REQUIRE_FULL=1`，与桌面原生包 `smoke-app.sh` 同标准。缺少 iOS 模拟器运行时会导致发版测试失败（用 `xcodebuild -downloadPlatform iOS` 安装）。可用 `EKD5_SKIP_IOS=1` 显式跳过（正常发版不要跳过）。
 - 测试资料：本地使用仓库 `data/`，或 `EKD5_DATA_ZIP=...zip`。
 - 资源包：`main` 上执行 `local-ci.sh` 正式构建时，自动生成非加密的 `资源包（安装完游戏需要导入）.zip`（无产品/版本前缀）：保留 `data/` 目录结构，包含 `data/hd/` 高清素材（manifest 与 228 张头像 WebP），排除 `hd_codex`、`hd_handoff`、`hd_ai_src`、`hd_ai_out`、`hd_preview`、`hd_src`、`codex_hd_test` 等临时/派生目录；压缩后校验 zip 可读、关键资料文件与高清 manifest 齐全，通过后写入版本目录根目录。
 - GitHub Actions 只负责构建并上传各平台构建包（不跑依赖原版资料的安装/导入/存读档冒烟，也不需要测试资料 Secret）；需要真实资料冒烟的完整门禁在本地 `local-ci.sh` 执行。
@@ -153,7 +154,7 @@ node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-a
 - 同步：`tar | ssh` 传输源码（排除 `data/`、`target/`、`shell/node_modules`、`shell/src-tauri/target`、`shell/dist`、`dists/` 等本地生成物；`.env.local`/`LOCAL.md` 不传）；远端缺 `data/DATA.E5` 等资料时自动从本机 `data/` 同步一份（排除 `hd_codex` 等派生目录，约 160MB），否则复用远端已有资料。`package`/`ci` 结束后把远端 `dists/` 取回本机同名目录。
 - Windows 侧兼容点：`scripts/build-web.sh` 在 Windows 不创建 `web/data` 符号链接（测试/打包显式传 `--data data`）；`scripts/guide-data.py` 无 `sips` 时只跳过头像缩放；`shell/tests/browser.mjs` 统一浏览器启动（Windows 用系统 Chrome/Edge，无头加 `--disable-gpu` 避免无头 GPU 画布 context lost 导致封面空白）；`play-first-two.mjs` 在 Windows 解析 `ekd5.exe`。
 - 并发与残留：同一远端工作目录用目录锁 `.ekd5-win-lock` 串行化（等待前一个任务，30 分钟未释放视为残留自动清理），避免两个 `cargo`/`tauri` 互相等文件锁；同步时清理 macOS 留下的 `._*`（AppleDouble）与 `.DS_Store`，否则 Windows 上 Rust/Tauri 构建会读到非 UTF-8 文件而失败。`package` 的 Windows 原生冒烟经计划任务投到当前登录用户的交互桌面执行（ssh 会话 0 里 WebView2 不渲染），改走 `smoke-app.ps1` 并把退出码写回临时文件。
-- 发布流程（`sh scripts/platform/local-ci.sh`）：配置了 Windows 构建机且可达时，本机 macOS 自动转 `scripts/platform/win-release.mjs`——清空 Windows 上同名版本目录（防旧产物冒充）→ Windows 后台跑 `win-ci.mjs release`（测试、CLI、play-all/前两关、WASM/Web 构建、Web 冒烟、Web 安装包+E2E、资源包、Android 冒烟包+模拟器冒烟+arm64-only 发布 APK+签名/库校验、Windows NSIS 安装包+原生冒烟）→ Windows 一产出网页安装包，本机立刻解压为 `shell/dist` 并并行构建 macOS arm64/x64 安装包与原生冒烟 → 等 Windows 完成并只取回 `dists/<版本目录>`。Windows 没产出 APK（缺 Android 工具链）时自动回退本机 `win-ci.mjs android`；`EKD5_LOCAL=1` 或 Windows 全部不可达时走 `local-ci.sh` 原有的本机全流程。`local-ci.sh` 在 Windows（Git Bash）直接运行时执行 `win-ci.mjs release`。
+- 发布流程（`sh scripts/platform/local-ci.sh`）：配置了 Windows 构建机且可达时，本机 macOS 自动转 `scripts/platform/win-release.mjs`——清空 Windows 上同名版本目录（防旧产物冒充）→ Windows 后台跑 `win-ci.mjs release`（测试、CLI、play-all/前两关、WASM/Web 构建、Web 冒烟、Web 安装包+E2E、资源包、Android 冒烟包+模拟器冒烟+arm64-only 发布 APK+签名/库校验、Windows NSIS 安装包+原生冒烟）→ Windows 一产出网页安装包，本机立刻解压为 `shell/dist` 并并行构建 macOS arm64/x64 安装包与原生冒烟 → 本机构建 iOS 未签名真机 IPA 并做 iOS 模拟器完整冒烟 → 等 Windows 完成并只取回 `dists/<版本目录>`。Windows 没产出 APK（缺 Android 工具链）时自动回退本机 `win-ci.mjs android`；`EKD5_LOCAL=1` 或 Windows 全部不可达时走 `local-ci.sh` 原有的本机全流程（同样包含 iOS 构建与模拟器完整冒烟）。`local-ci.sh` 在 Windows（Git Bash）直接运行时执行 `win-ci.mjs release`。
 - Windows 侧并行与计时：`win-ci.mjs release` 内多个任务用子进程并行（根 target 的 test→cli、独立 `target-wasm` 的 WASM 构建、资源包、Web 冒烟/安装包、play-all/前两关），Android 与 Windows 安装包共用 `shell/src-tauri/target` 保持串行；`release` 开始时后台预热 Android 模拟器（x86_64 AVD）并与编译重叠。实测热缓存一次完整发布（含两端打包）约 2.5 分钟（Windows 内部约 107 秒、macOS 约 56 秒重叠执行），冷缓存（首次编译/首次 Gradle/首次 Rust 安卓目标）会明显更慢；各步骤会打印 `@<秒>s` 计时，失败时输出汇总。`dists` 取回只传本次版本目录且不做二次 gzip。
 - 发布套件与夸克上传：`dists/<版本目录>/` 齐套（电脑/手机/网页安装包、资源包、游戏源码、先读我.txt、SHA256SUMS.txt）后，上传到夸克分享目录也由 Windows 构建机执行（函数/脚本不在仓库内：本机技能 `ekd5-release-quark` 的 `sync-release-windows.mjs --dir dists --version X.Y.Z [--dry-run]`；它把版本目录推给 Windows，由 Windows 生成 `游戏源码/<name>-源码.zip`（git archive HEAD）、`先读我.txt`（版本占位模板）、`SHA256SUMS.txt`，并调用 Windows 上已登录的夸克客户端 `quark-drive.mjs` 完成删除旧版本/上传/远端核对，保留 `截图`）。Windows 侧工具放在 `~/bin` 类目录（`sync-release.mjs`、`kit-release.mjs`、`quark-drive.mjs`、`release-readme.template.txt`），不进仓库也不进 Git。
 - Windows 构建机的 Android 工具链：JDK 17（`JAVA_HOME`）、Android SDK（`platforms;android-35/36/37.0`、`build-tools;35.0.0/36.0.0/37.0.0`、`platform-tools`、`emulator`）、NDK `27.2.12479018`、Rust 目标 `aarch64-linux-android` + `x86_64-linux-android`、AVD `ekd5test`（x86_64 镜像，WHPX 可用）。Windows 模拟器是 x86_64：冒烟包临时带 x86_64 原生库跑模拟器冒烟，发布 APK 仍只含 arm64-v8a（与 Mac 端产物要求一致，校验 v1/v2/v3 签名、库清单与 aapt badging）。Gradle Wrapper 原地址 `services.gradle.org` 在 Windows 构建机不可达时自动切到 `EKD5_GRADLE_MIRROR`（默认腾讯云镜像，只改 `gen/android` 临时文件，不进仓库）。
@@ -161,7 +162,7 @@ node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-a
 ## 10.7 已知限制 / 待办
 
 - 桌面端未配置代码签名与公证；商店上架前需补证书与合规材料。iOS 真机需使用自己的 Apple 开发团队签名（免费 Apple ID 的个人团队也可，7 天有效）。
-- Android/iOS 仅自动验证模拟器冒烟，iOS 真机 IPA 已在本机完成未签名构建与包结构校验；真机触摸、音频解锁、切后台恢复需在 iPhone 上人工验收。
+- iOS 模拟器已通过完整冒烟（导入资料包、读取基准存档、渲染、存档、重读全部通过，见 10.8）；iOS 真机未签名 IPA 已构建成功，但真机签名安装与触摸、音频解锁、切后台恢复仍需在 iPhone 上人工验收。
 - 资料导入尚无进度条与增量更新；原生端未实现云同步与存档导出/导入（网页端服务器同步仅浏览器可用）。
 - 可选媒体（BGM m4a、过场 mp4）需自行放入资料包；缺失时跳过继续，不会卡死。
 - iOS 真机构建需要装有完整 Xcode 的 Mac；模拟器构建可在 .gitlab-ci.yml 的 macOS runner 或本机进行。
@@ -174,7 +175,7 @@ node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-a
 | macOS x86_64（Intel 真机） | 通用包 x86_64 切片，导入 303 个资料文件，冒烟 | 通过：dataReady=true, nonblank=2150, storeOk=true |
 | Windows x64 真机 | 最新代码在 Windows 上用 MSVC 编译，NSIS 安装包安装、导入资料包、冒烟 | 通过：dataReady=true, nonblank=1966, storeOk=true |
 | Android | 本机 JDK17+SDK/NDK 构建 debug APK（arm64-v8a + x86_64）；本机 Android 14 arm64 模拟器安装启动，冒烟（无资料） | 通过：wasm=true, storeOk=true, frames=60, platform=android |
-| iOS | 本机 Xcode 27.3（iOS 27.3 SDK）构建 arm64 未签名真机 IPA；校验 Bundle ID、最低系统 15.0、arm64 架构 | 构建成功：v1.0.12 未签名 IPA 约 5.5MB（`dists/iOS/曹操传原版-高清重置-v1.0.12-iOS-未签名.ipa`）；真机签名/安装待 Apple 开发团队与 iPhone 连接后执行 |
+| iOS | 2027-01-02：Xcode 27.3（iOS 27.3 SDK）构建 arm64 未签名真机 IPA；arm64 iOS 27.3 模拟器（iPhone 18 Pro）执行 `ios-device.sh smoke` 完整冒烟 | 通过：IPA v1.0.13 约 5.5MB，Bundle ID `com.ekd5.remake`、最低 iOS 15.0、arm64；模拟器冒烟 `wasm=true dataReady=true nonblank=2051 storeOk=true frames=20 full={importOk,loadFixture,render,save,reload 全 true}`。真机签名/安装仍需 Apple 开发团队与 iPhone |
 
 本地产物（`dists/曹操传原版-高清重置-vX.Y.Z/`，不含原版资料）：
 
@@ -192,13 +193,14 @@ node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-a
 
 ## 10.9 iOS 真机构建与安装
 
-前置：macOS + 完整 Xcode（先执行 `sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch`）、CocoaPods、XcodeGen、libimobiledevice（`brew install cocoapods xcodegen libimobiledevice`）、Rust `aarch64-apple-ios` 目标（脚本自动补装）、Node 22+。`shell/src-tauri/gen/apple` 不进仓库，首次运行脚本会自动执行 `tauri ios init`。
+前置：macOS + 完整 Xcode（先执行 `sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch`）、CocoaPods、XcodeGen、libimobiledevice（`brew install cocoapods xcodegen libimobiledevice`）、Rust `aarch64-apple-ios` / `aarch64-apple-ios-sim` 目标（脚本自动补装）、Node 22+。`shell/src-tauri/gen/apple` 不进仓库，首次运行脚本会自动执行 `tauri ios init`。模拟器冒烟还需要 iOS Simulator 运行时：在 Xcode → Settings → Components 安装，或执行 `xcodebuild -downloadPlatform iOS -architectureVariant arm64`。
 
 ```sh
 sh scripts/platform/ios-device.sh build            # 未签名 arm64 真机 IPA → dists/iOS/…-iOS-未签名.ipa
 sh scripts/platform/ios-device.sh signed           # 用 Apple 开发团队自动签名 → …-iOS-开发签名.ipa
 sh scripts/platform/ios-device.sh install [UDID]   # 签名构建并安装到已连接的 iPhone
 sh scripts/platform/ios-device.sh device           # 列出已连接的 iOS 设备
+sh scripts/platform/ios-device.sh smoke [data.zip] # 模拟器完整冒烟（发版必跑；不传 zip 时用 EKD5_DATA_ZIP 或 data/）
 ```
 
 - `build` 产出未签名 IPA，用于自签工具（如爱思助手 IPA 签名）或后续手动签名；**不能直接安装到未越狱的 iPhone**。
@@ -206,3 +208,5 @@ sh scripts/platform/ios-device.sh device           # 列出已连接的 iOS 设�
 - iPhone 准备：数据线连接 Mac 并解锁点“信任此电脑”；iOS 16+ 在 设置 → 隐私与安全性 → 开发者模式 开启并重启；首次安装后若提示未受信任的开发者，在 设置 → 通用 → VPN 与设备管理 信任对应开发者证书。
 - 安装依赖 `xcrun devicectl`（Xcode 15+ 自带，macOS 13+），`install` 会从签名构建的 `.xcarchive` 取 `.app` 安装并尝试启动 `com.ekd5.remake`。免费团队签名到期后重新运行 `install` 即可续期。
 - 脚本会解压 IPA 校验 `CFBundleIdentifier=com.ekd5.remake`、版本、最低系统（当前 15.0）和 arm64 可执行文件；签名模式额外校验 `codesign` 的 Authority 存在。
+- `smoke` 会先构建 arm64 模拟器应用，再启动/复用 iPhone 模拟器，卸载旧包后安装；把资料包与 `shell/tests/fixtures/camp-save.json` 放进应用数据容器，用 `SIMCTL_CHILD_EKD5_SMOKE=1`、`EKD5_IMPORT_ZIP`、`EKD5_SMOKE_SAVE` 启动应用，等待应用写出 `smoke-result.json`，并校验 `wasm`、`dataReady`、`nonblank`、`storeOk` 与 `full`（`importOk/loadFixture/render/save/reload`）全部通过，标准与桌面原生包 `smoke-app.sh` 一致。测试结束后默认卸载并关闭模拟器；加 `--keep` 可保留现场，日志路径失败时会打印。
+- iOS 26+ 启动崩溃修复：`tauri-runtime-wry 2.14.0` 初始化时调用 `wry::webview_version()`，在 iOS 26+ 上通过 `NSBundle` 查询 `com.apple.WebKit` 会在 `CFRelease` 处触发 `EXC_BREAKPOINT`，应用未进入任何业务代码即闪退。仓库已内置修复版 `shell/src-tauri/vendor/tauri-runtime-wry`（非 Windows 平台跳过该检查，与 Tauri PR #16082 一致），并在 `shell/src-tauri/Cargo.toml` 通过 `[patch.crates-io]` 固定；升级 Tauri/wry 后若上游已合并修复，可删除 vendor 目录与 patch。

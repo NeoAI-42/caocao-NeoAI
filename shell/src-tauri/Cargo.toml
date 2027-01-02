@@ -23,3 +23,7 @@ sevenz-rust2 = "0.30"
 tokio = { version = "1", features = ["sync"] }
 
 [workspace]
+
+[patch.crates-io]
+# iOS 26+ 启动崩溃修复（wry::webview_version 调用 NSBundle 查询 com.apple.WebKit 触发）
+tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }
