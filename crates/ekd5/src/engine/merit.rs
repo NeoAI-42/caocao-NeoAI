@@ -476,7 +476,7 @@ impl<A: Assets> Engine<A> {
             None => "上一战：—".to_string(),
         };
         let Some(f) = self.font.as_ref() else { return };
-        let [white, gray, dark, navy, green, yellow] = [[255, 255, 255], [192, 192, 192], [96, 96, 96], [0, 0, 128], [48, 192, 64], [224, 208, 48]].map(|c| nearest(&pal, c));
+        let [white, gray, dark, navy, green, yellow] = [[255, 255, 255], [192, 192, 192], [56, 56, 56], [0, 0, 128], [48, 192, 64], [224, 208, 48]].map(|c| nearest(&pal, c));
         let sel_bg = nearest(&pal, [72, 92, 112]);
         let hc = nearest(&pal, [159, 163, 168]);
         let scr = &mut self.screen;
@@ -485,8 +485,8 @@ impl<A: Assets> Engine<A> {
         draw_text(scr, f, WIN.0 + 12, WIN.1 + 6, "功勋分配", white);
         let top = format!("共享池 {}  待分配 {}", self.merit_pool, pending_cost);
         draw_text(scr, f, WIN.0 + WIN.2 - 14 - text_w(&top), WIN.1 + 6, &top, white);
-        draw_text(scr, f, WIN.0 + 12, WIN.1 + 26, &last_text, if last.is_some() { yellow } else { gray });
-        draw_text(scr, f, RX, LIST_Y, &officer_text, white);
+        draw_text(scr, f, WIN.0 + 12, WIN.1 + 26, &last_text, if last.is_some() { navy } else { TEXT });
+        draw_text(scr, f, RX, LIST_Y, &officer_text, TEXT);
         // 左侧武将列表（两列，每列 13 行；原版可加入武将 ≤ 26）
         for (k, name) in names.iter().enumerate() {
             let col = k / LIST_ROWS;
@@ -503,7 +503,7 @@ impl<A: Assets> Engine<A> {
         if roster.len() > PAGE_SIZE {
             let page = start / PAGE_SIZE + 1;
             let pages = roster.len().div_ceil(PAGE_SIZE);
-            draw_text(scr, f, 114, 395, &format!("{page}/{pages}"), white);
+            draw_text(scr, f, 114, 395, &format!("{page}/{pages}"), TEXT);
             for (i, &rect) in PAGE_BTN.iter().enumerate() {
                 let enabled = if i == 0 { page > 1 } else { page < pages };
                 draw_button(scr, f, rect, ["上页", "下页"][i], enabled, hover_m.is_some_and(|m| inside(m, rect)), hc);
@@ -521,9 +521,9 @@ impl<A: Assets> Engine<A> {
             draw_text(scr, f, RX + 6, y + 7, v.label, c);
             draw_text(scr, f, RX + 78, y + 7, &format!("{:>3}", v.cur_panel), c);
             draw_text(scr, f, RX + 112, y + 7, "→", c);
-            draw_text(scr, f, RX + 132, y + 7, &format!("{:>3}", v.preview_panel), white);
+            draw_text(scr, f, RX + 132, y + 7, &format!("{:>3}", v.preview_panel), if selected { white } else { TEXT });
             let g = if v.cur_grade == v.preview_grade { v.cur_grade.to_string() } else { format!("{}→{}", v.cur_grade, v.preview_grade) };
-            draw_text(scr, f, RX + 188, y + 7, &g, if selected { white } else { yellow });
+            draw_text(scr, f, RX + 188, y + 7, &g, if selected { white } else { TEXT });
             if v.pending > 0 {
                 draw_text(scr, f, RX + 292, y + 7, &format!("待+{}", v.pending), green);
             }

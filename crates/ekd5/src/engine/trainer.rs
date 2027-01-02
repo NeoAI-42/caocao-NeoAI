@@ -1212,7 +1212,7 @@ impl<A: Assets> Engine<A> {
         let inp = self.input.clone();
         let hover_m = ui::hover_mouse(&inp);
         let [white, _gray, dark, navy, _green, yellow, _red, sel_bg] =
-            [[255, 255, 255], [192, 192, 192], [96, 96, 96], [0, 0, 128], [48, 192, 64], [224, 208, 48], [224, 64, 64], [72, 92, 112]]
+            [[255, 255, 255], [192, 192, 192], [56, 56, 56], [0, 0, 128], [48, 192, 64], [224, 208, 48], [224, 64, 64], [72, 92, 112]]
                 .map(|c| nearest(&pal, c));
         let hc = nearest(&pal, [159, 163, 168]);
         let modified = self.trainer_on;
@@ -1337,7 +1337,7 @@ impl<A: Assets> Engine<A> {
         draw_button(scr, f, SEARCH, "搜索", true, hover_m.is_some_and(|m| inside(m, SEARCH)), hc);
         match ui.page {
             PAGE_OFFICER => {
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("已加入武将（{}）", officer_count), white);
+                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("已加入武将（{}）", officer_count), navy);
                 if officer_count == 0 {
                     draw_text(scr, f, LIST_X, ROW_Y, "（无）", dark);
                 } else {
@@ -1371,22 +1371,23 @@ impl<A: Assets> Engine<A> {
                         format!("{}", o.max_mp),
                     ];
                     let ranges = ["0..50", "0..50", "0..50", "0..50", "0..50", "0..255", "0..255", "0..255", "0..255", "0..255", "1..50", "兵种表", "1..500", "0..250"];
-                    draw_text(scr, f, RX, ROW_Y - 20, &format!("武将 {p}  属性"), white);
+                    draw_text(scr, f, RX, ROW_Y - 20, &format!("武将 {p}  属性"), navy);
                     for row in 0..OFFICER_FIELDS {
                         let y = ROW_Y + row as i32 * ROW_H;
-                        if row == ui.officer_row.min(OFFICER_FIELDS - 1) {
+                        let selected = row == ui.officer_row.min(OFFICER_FIELDS - 1);
+                        if selected {
                             scr.fill(RX - 4, y - 1, RW + 8, ROW_H, sel_bg);
                         }
-                        let c = if row == ui.officer_row { white } else { TEXT };
+                        let c = if selected { white } else { TEXT };
                         draw_text(scr, f, RX + 4, y, OFFICER_LABELS[row], c);
-                        draw_text(scr, f, RX + 120, y, &vals[row], white);
-                        draw_text(scr, f, RX + 270, y, ranges[row], dark);
+                        draw_text(scr, f, RX + 120, y, &vals[row], c);
+                        draw_text(scr, f, RX + 270, y, ranges[row], if selected { white } else { dark });
                     }
                 }
             }
             PAGE_ITEM => {
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("道具一览（0..{}）", ITEM_COUNT - 1), white);
-                draw_text(scr, f, INV_X, ROW_Y - 20, &format!("持有道具 {inventory_len}/{STORE_MAX}   金钱 {gold}"), white);
+                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("道具一览（0..{}）", ITEM_COUNT - 1), navy);
+                draw_text(scr, f, INV_X, ROW_Y - 20, &format!("持有道具 {inventory_len}/{STORE_MAX}   金钱 {gold}"), navy);
                 let id = item_id_sel;
                 let top = top_of(id, ITEM_COUNT, LIST_ROWS);
                 for row in 0..LIST_ROWS.min(ITEM_COUNT.saturating_sub(top)) {
@@ -1420,7 +1421,7 @@ impl<A: Assets> Engine<A> {
             }
             PAGE_JOB => {
                 let n = jobs_snapshot.len() / 27;
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("兵种（{}）", n), white);
+                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("兵种（{}）", n), navy);
                 if n > 0 {
                     let sel = ui.job_sel.min(n - 1);
                     let top = top_of(sel, n, LIST_ROWS);
@@ -1439,21 +1440,23 @@ impl<A: Assets> Engine<A> {
                         let off = match fld { 0..=4 => 2 + fld, 5 => 7, 6 => 8, _ => 0 };
                         jobs_snapshot.get(job * 27 + off).copied().unwrap_or(0)
                     };
-                    draw_text(scr, f, RX, ROW_Y - 20, &format!("兵种 {job} 成长设定"), white);
+                    draw_text(scr, f, RX, ROW_Y - 20, &format!("兵种 {job} 成长设定"), navy);
                     let ranges = ["0..4", "0..4", "0..4", "0..4", "0..4", "0..10", "0..10", "1..10"];
                     for i in 0..JOB_FIELDS {
                         let y = ROW_Y + i as i32 * ROW_H;
-                        if i == row {
+                        let selected = i == row;
+                        if selected {
                             scr.fill(RX - 4, y - 1, RW + 8, ROW_H, sel_bg);
                         }
-                        draw_text(scr, f, RX + 4, y, JOB_LABELS[i], if i == row { white } else { TEXT });
-                        draw_text(scr, f, RX + 130, y, &format!("{}", get(i)), white);
-                        draw_text(scr, f, RX + 270, y, ranges[i], dark);
+                        let c = if selected { white } else { TEXT };
+                        draw_text(scr, f, RX + 4, y, JOB_LABELS[i], c);
+                        draw_text(scr, f, RX + 130, y, &format!("{}", get(i)), c);
+                        draw_text(scr, f, RX + 270, y, ranges[i], if selected { white } else { dark });
                     }
                 }
             }
             PAGE_TERRAIN => {
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("地形适性类型（{}）", terrain_rows), white);
+                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("地形适性类型（{}）", terrain_rows), navy);
                 if terrain_rows > 0 {
                     let rowsel = ui.terrain_row.min(terrain_rows - 1);
                     let top = top_of(rowsel, terrain_rows, LIST_ROWS);
@@ -1469,7 +1472,7 @@ impl<A: Assets> Engine<A> {
                     }
                     let tsel = ui.terrain_sel.min(29);
                     let ttop = top_of(tsel, 30, LIST_ROWS);
-                    draw_text(scr, f, TERRAIN_LIST_X, ROW_Y - 20, &format!("类型 {rowsel}"), white);
+                    draw_text(scr, f, TERRAIN_LIST_X, ROW_Y - 20, &format!("类型 {rowsel}"), navy);
                     draw_text(scr, f, TERRAIN_LIST_X + 190, ROW_Y - 20, "效果", if ui.terrain_field == 0 { yellow } else { dark });
                     draw_text(scr, f, TERRAIN_LIST_X + 300, ROW_Y - 20, "消耗", if ui.terrain_field == 1 { yellow } else { dark });
                     for row in 0..LIST_ROWS.min(30usize.saturating_sub(ttop)) {
@@ -1492,7 +1495,7 @@ impl<A: Assets> Engine<A> {
                 }
             }
             PAGE_JOIN => {
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("人物加入（0..{}）", person_limit.saturating_sub(1)), white);
+                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("人物加入（0..{}）", person_limit.saturating_sub(1)), navy);
                 if person_limit > 0 {
                     let sel = ui.join_sel.min(person_limit - 1);
                     let top = top_of(sel, person_limit, LIST_ROWS);
