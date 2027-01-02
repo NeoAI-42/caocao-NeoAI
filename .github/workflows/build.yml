@@ -245,8 +245,8 @@ jobs:
     needs: core
     if: github.event_name != 'pull_request'
     continue-on-error: true
-    # 模拟器包目标是 aarch64-sim，必须用 Apple Silicon 运行器才能在模拟器里启动
-    runs-on: macos-15
+    # Apple Silicon（macos-15）运行器容量紧张时任务会被取消；Intel 运行器可用的 x86_64 iPhone 模拟器与 --target x86_64 匹配
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -274,7 +274,7 @@ jobs:
           xcodebuild -version
           cd shell
           npx tauri ios init --ci --skip-targets-install
-          npx tauri ios build --debug --target aarch64-sim --no-sign --ci
+          npx tauri ios build --debug --target x86_64 --no-sign --ci
       - name: Simulator smoke test and package
         run: |
           set -e
