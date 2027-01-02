@@ -1,6 +1,6 @@
 [package]
 name = "ekd5"
-version = "1.0.12"
+version = "1.0.13"
 edition = "2021"
 description = "曹操传数据格式与脚本解析（独立实现）"
 
