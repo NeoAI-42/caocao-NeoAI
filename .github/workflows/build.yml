@@ -265,7 +265,7 @@ jobs:
           path: shell/dist
       - name: Install Node dependencies
         run: npm ci --prefix shell
-      - name: Ensure CocoaPods
+      - name: Ensure iOS tools
         run: |
           set -e
           shopt -s nullglob
@@ -273,7 +273,14 @@ jobs:
             if [ -x "$d/pod" ]; then export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"; fi
           done
           command -v pod >/dev/null || brew install cocoapods
+          command -v xcodegen >/dev/null || brew install xcodegen
+          # 只有真机调试需要 idevicesyslog；模拟器 CI 放一个占位命令，避免 Tauri 去 brew 安装耗时的 libimobiledevice
+          if ! command -v idevicesyslog >/dev/null; then
+            printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/idevicesyslog >/dev/null
+            sudo chmod +x /usr/local/bin/idevicesyslog
+          fi
           pod --version
+          xcodegen --version
       - name: Apply version
         run: node scripts/platform/version.mjs set "${{ needs.core.outputs.version }}"
       - name: Build simulator app
@@ -322,21 +329,31 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
-          SIMCTL_CHILD_EKD5_SMOKE=1 xcrun simctl launch "$UDID" com.ekd5.remake
-          rm -f /tmp/ios-smoke.json
-          for i in $(seq 1 60); do
+          rm -f /tmp/ios-smoke.json /tmp/ios-launch.log
+          SIMCTL_CHILD_EKD5_SMOKE=1 xcrun simctl launch --console "$UDID" com.ekd5.remake > /tmp/ios-launch.log 2>&1 &
+          LAUNCH_PID=$!
+          for i in $(seq 1 90); do
             CONT="$(xcrun simctl get_app_container "$UDID" com.ekd5.remake data 2>/dev/null || true)"
             if [ -n "$CONT" ]; then
               F="$(find "$CONT" -name smoke-result.json 2>/dev/null | head -1)"
               if [ -n "$F" ]; then cp "$F" /tmp/ios-smoke.json; break; fi
             fi
-            sleep 2
+            sleep 1
           done
           if [ ! -f /tmp/ios-smoke.json ]; then
             echo 'no smoke result'
-            xcrun simctl spawn "$UDID" log show --last 2m --predicate 'process CONTAINS "ekd5"' 2>/dev/null | tail -40
+            echo '--- app launch log ---'
+            cat /tmp/ios-launch.log 2>/dev/null || true
+            echo '--- app container ---'
+            CONT="$(xcrun simctl get_app_container "$UDID" com.ekd5.remake data 2>/dev/null || true)"
+            echo "CONT=$CONT"
+            if [ -n "$CONT" ]; then find "$CONT" -maxdepth 4 -type f 2>/dev/null | head -40 || true; fi
+            echo '--- simulator log ---'
+            xcrun simctl spawn "$UDID" log show --last 5m --style compact --predicate 'eventMessage CONTAINS "EKD5_SMOKE" OR eventMessage CONTAINS "host_init" OR process CONTAINS "ekd5" OR process CONTAINS "曹操"' 2>/dev/null | tail -80 || true
+            kill $LAUNCH_PID 2>/dev/null || true
             exit 1
           fi
+          kill $LAUNCH_PID 2>/dev/null || true
           node scripts/platform/wait-smoke.mjs /tmp/ios-smoke.json 5
           mkdir -p dists
           ditto -c -k --keepParent "$APP" "dists/曹操传原版-高清重置-v${{ needs.core.outputs.version }}-ios-simulator-app.zip"
