@@ -6,7 +6,7 @@ use super::camp::SortieRule;
 use super::{Assets, Engine, Scene, Sound, Wait};
 use crate::officer::Officer;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct BattleSave {
@@ -126,6 +126,21 @@ pub struct QuickSave {
     /// 金手指状态（未修改时不写，保持原版/功勋存档形状不变）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trainer: Option<TrainerSave>,
+}
+
+// 游戏启动时可能还未载入 DATA.E5，按金手指的固定资料范围检查。
+fn valid_trainer_party(roster: &[usize], officers: &[Officer], inventory: &[(u8, u8)]) -> bool {
+    let mut ids = HashSet::new();
+    let valid_item = |&(id, lv): &(u8, u8)| (id as usize) < super::trainer::ITEM_COUNT && (1..=9).contains(&lv);
+    if !inventory.iter().all(valid_item) || !officers.iter().all(|o| {
+        o.person < super::trainer::PERSON_LIMIT && ids.insert(o.person)
+            && usize::from(o.job) < super::trainer::JOB_COUNT && o.weapon.as_ref().is_none_or(valid_item)
+            && o.armor.as_ref().is_none_or(valid_item)
+            && o.acc.is_none_or(|id| (id as usize) < super::trainer::ITEM_COUNT)
+    }) {
+        return false;
+    }
+    roster.iter().all(|p| ids.remove(p))
 }
 
 fn on(flags: &[bool]) -> Vec<usize> {
@@ -305,6 +320,19 @@ impl<A: Assets> Engine<A> {
             Some(_) => return false,
             None => None,
         };
+        if tables.is_some() && (!valid_trainer_party(&q.roster, &q.officers, &q.inventory)
+            || q.saved.as_ref().is_some_and(|(_, r, o, i, _)| !valid_trainer_party(r, o, i))
+            || q.sortie_chosen.as_ref().is_some_and(|chosen| {
+                let mut seen = HashSet::new();
+                chosen.len() > 15 || !chosen.iter().all(|p| q.roster.contains(p) && seen.insert(p))
+            })
+            || q.battle.as_ref().is_some_and(|b| {
+                b.sortie.len() > 15 || b.units.iter().any(|u| usize::from(u.job) >= super::trainer::JOB_COUNT || usize::from(u.off.job) >= super::trainer::JOB_COUNT)
+                    || b.inventory.iter().any(|&(id, _)| id as usize >= super::trainer::ITEM_COUNT)
+            }))
+        {
+            return false;
+        }
         self.pending_offs.clear();
         self.pending_trainer_exp.clear();
         self.stage = q.stage;
@@ -404,7 +432,7 @@ impl<A: Assets> Engine<A> {
             b.terrain_names = self.terrain_names.clone();
             b.units = bs.units;
             for u in &mut b.units {
-                if u.side == battle::Side::Player {
+                if !self.trainer_on && u.side == battle::Side::Player {
                     u.off.fix_legacy_gear();
                 }
             }

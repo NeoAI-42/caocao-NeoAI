@@ -163,6 +163,13 @@
 - PWA：web/manifest.webmanifest（fullscreen·landscape），web/sw.js（不缓存），密码锁所以 manifest 使用 crossorigin=use-credentials
 - 测试：EKD5_FORCE=tick:块（强制运行第 1 节事件块，例：S_01 单挑 = 7），EKD5_QSAVE=tick:文件 / EKD5_QLOAD=文件（中段存档），EKD5_AUTOPLAY_END=tick
 
+## 截图 / 通关验证（AI 守则）
+- 截图必须用仓库脚本一次跑完，不要手动浏览器点击、临时手写点击流程或靠 sleep 猜动画。界面截图用现成浏览器 E2E：先 `sh scripts/build-web.sh`（确认 `web/ekd5_web.wasm` 已生成），再 `cd shell && node tests/package-e2e.mjs --mode web --root ../web --shots /tmp/ekd5-shots`。`--shots` 的固定流程会写出 03-camp、05-sortie、07-battle 等；需要特定开局状态时，在已有 E2E 流程中注入 fixture/存档，复用现有 `ev`、`clickCanvas`、`waitFor`、`sig`、`shot`，不要另起一套手工脚本。
+- 注入存档的固定写法：把 QuickSave JSON 写入 `localStorage` 的 `ekd5-slot-1`（或对应槽位），刷新封面，点 `#coverLoad`，点存档列表中的槽位，等 `sig()` 确认进入目标画面后再 `shot(name)`。功勋分配等二级界面在同一次流程里点击菜单后 `shot`，不要来回手动调试。
+- 不要 `git archive web` 或只复制 web 源码来截图：会缺少未提交的 `ekd5_web.wasm`，页面会停在封面并超时。先构建，再启动；超时先查构建产物，不要靠延长等待。
+- UI/功能截图只保存在 `--shots` 指定的临时目录，不提交。CLI `ekd5 shots` 只用于战斗动作/伤害/过场等需要连续帧的场景；先用 `EKD5_SNAP`、`EKD5_DUMP` 或 `quick_save` 确定帧区间，不要大批盲截。
+- 验证完整流程/通关也用脚本：`EKD5_LOCAL=1 sh scripts/platform/premerge-ci.sh`（包含 Web 构建、浏览器 E2E、前两关和四组合共 24 条通关路线）；单独自动通关用 `node scripts/platform/trainer-routes.mjs --mode both --out <目录>`。从脚本报告和日志取证据，不要手点通关。
+
 ## 近似/未实现
 - 单挑按原版 FUN_00445xxx~0044bxxx 的阶段列表移植(duel.rs)。大字（名字·VS·胜负）用 Web 画布字体代替原版 Gulim 粗体("@txt/高度/文字" 资源，CLI 用位图字体放大）。消息速度固定为 1(普通)
 - 时间：原版等待单位 1/20 秒(GetTickCount/50)，FUN_0042ea8b/FUN_0042ec06 是 0.1 秒单位。引擎保持 30 tick/秒并换算原版值（单位 ×1.5，0.1秒 ×3）：op09 等待 3n，op50 动作表，撤退 12/退场 16/死亡 68 单位，攻击演出 27 单位（2 次挥砍，13 受击），HP 窗 5 单位，策略演出帧，升级 27+60，淡入淡出 16，移动 12/24px 单位（骑兵系 2 倍），回合提示 45/30（无友军），战斗开始 30，章节标题卡(op67)，单挑。自行设定的值（弹窗等）保持

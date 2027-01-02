@@ -380,7 +380,13 @@ impl<A: Assets> Engine<A> {
                     // 按缺少的数量（选择时重新计数）
                     let short: std::collections::HashMap<u8, usize> = self.missed_treasures().into_iter().map(|x| (x.0, x.2)).collect();
                     let pick: Vec<u8> = if k == 0 { ids.clone() } else { ids.get(k - 1).copied().into_iter().collect() };
-                    let take: Vec<u8> = pick.iter().flat_map(|id| std::iter::repeat(*id).take(short.get(id).copied().unwrap_or(0))).collect();
+                    let room = super::equip::STORE_MAX.saturating_sub(self.inventory.len());
+                    let take: Vec<u8> = pick.iter()
+                        .flat_map(|id| std::iter::repeat(*id).take(short.get(id).copied().unwrap_or(0)))
+                        .take(room).collect();
+                    if room == 0 {
+                        l.footer = "仓库已满，请先腾出空位".into();
+                    }
                     if take.is_empty() {
                         camp.view = CampView::Missed(l, ids);
                     } else {

@@ -138,15 +138,25 @@ impl<A: Assets> Engine<A> {
         }
     }
 
-    /// 仓库·加入武将装备中没有的宝物
-    pub fn missing_treasures(&self) -> Vec<u8> {
-        let mut owned: Vec<u8> = self.inventory.iter().map(|x| x.0).collect();
+    fn owned_item_counts(&self) -> [usize; 256] {
+        let mut counts = [0; 256];
+        for &(id, _) in &self.inventory {
+            counts[id as usize] += 1;
+        }
         for p in &self.roster {
             if let Some(o) = self.officers.get(p) {
-                owned.extend([o.weapon.map(|w| w.0), o.armor.map(|a| a.0), o.acc].into_iter().flatten());
+                for id in [o.weapon.map(|w| w.0), o.armor.map(|a| a.0), o.acc].into_iter().flatten() {
+                    counts[id as usize] += 1;
+                }
             }
         }
-        (0..0x68u8).filter(|&id| self.is_treasure(id) && !owned.contains(&id)).collect()
+        counts
+    }
+
+    /// 仓库·加入武将装备中没有的宝物
+    pub fn missing_treasures(&self) -> Vec<u8> {
+        let owned = self.owned_item_counts();
+        (0..0x68u8).filter(|&id| self.is_treasure(id) && owned[id as usize] == 0).collect()
     }
 
     /// 错过的宝物：持有数量少于应持有数的宝物（物品，首次给予的已过阶段 — 仅缺解锁份则为 None，缺少数量）。
@@ -155,17 +165,12 @@ impl<A: Assets> Engine<A> {
     pub fn missed_treasures(&self) -> Vec<(u8, Option<u32>, usize)> {
         let n = self.stage;
         let passed = |s: u32| s < n && !(n >= 92 && (64..92).contains(&s));
-        let mut owned: Vec<u8> = self.inventory.iter().map(|x| x.0).collect();
-        for p in &self.roster {
-            if let Some(o) = self.officers.get(p) {
-                owned.extend([o.weapon.map(|w| w.0), o.armor.map(|a| a.0), o.acc].into_iter().flatten());
-            }
-        }
+        let owned = self.owned_item_counts();
         let mut out = Vec::new();
         for id in (0..0x68u8).filter(|&id| self.is_treasure(id)) {
             let st = TREASURE_STAGES.iter().find(|t| t.0 == id).and_then(|t| t.1.iter().copied().find(|&s| passed(s)));
             let want = st.is_some() as usize + self.hard as usize;
-            let have = owned.iter().filter(|&&x| x == id).count();
+            let have = owned[id as usize];
             if have < want {
                 out.push((id, st, want - have));
             }

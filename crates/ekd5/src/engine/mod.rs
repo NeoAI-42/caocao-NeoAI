@@ -4122,6 +4122,29 @@ impl<A: Assets> Engine<A> {
         } else {
             None
         };
+        if trainer_on {
+            let mut ids = std::collections::HashSet::new();
+            let valid_id = |s: &str| s.parse::<usize>().ok().filter(|&p| p < trainer::PERSON_LIMIT);
+            let valid_item = |s: &str| s.split_once('.').is_some_and(|(id, lv)| {
+                id.parse::<usize>().is_ok_and(|id| id < trainer::ITEM_COUNT)
+                    && lv.parse::<u8>().is_ok_and(|lv| (1..=9).contains(&lv))
+            });
+            let valid_roster = f[3].split(',').filter(|s| !s.is_empty())
+                .all(|s| valid_id(s).is_some_and(|p| ids.insert(p)));
+            let mut officers = std::collections::HashSet::new();
+            let valid_officers = f[4].split(',').filter(|s| !s.is_empty()).all(|s| {
+                let fields: Vec<_> = s.split(':').collect();
+                fields.len() >= 13 && valid_id(fields[0]).is_some_and(|p| officers.insert(p))
+                    && fields[8].parse::<usize>().is_ok_and(|j| j < trainer::JOB_COUNT)
+                    && fields[3..5].iter().all(|&gear| gear == "255.0" || valid_item(gear))
+                    && fields[5].parse::<usize>().is_ok_and(|id| id == 255 || id < trainer::ITEM_COUNT)
+            });
+            if !valid_roster || !valid_officers || !ids.is_subset(&officers)
+                || !f[6].split(',').filter(|s| !s.is_empty()).all(valid_item)
+            {
+                return false;
+            }
+        }
         let Ok(stage) = f[1].parse() else { return false };
         self.stage = stage;
         self.officers.clear();

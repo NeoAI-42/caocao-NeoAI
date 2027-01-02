@@ -291,7 +291,7 @@ impl<A: Assets> Engine<A> {
             match row.filter(|r| self.sell_price(r.0, r.1).is_some()) {
                 Some((id, _, _, _)) => {
                     if let Some(sh) = ui.shop.as_mut() {
-                        sh.confirm = Some((id, 1, k));
+                        ui.shop.as_mut().unwrap().confirm = Some((id, 1, k));
                     }
                     self.sounds.push(super::Sound::Effect("SE02.WAV".into()));
                 }
@@ -299,17 +299,17 @@ impl<A: Assets> Engine<A> {
             }
             return;
         }
-        let Some(sh) = ui.shop.as_mut() else { return };
+        let Some(sh) = ui.shop.as_ref() else { return };
         let Some(&id) = sh.ids.get(k) else { return };
         let price = self.item_price(id) as u32;
         let ok = if sh.tools {
-            self.gold as u32 >= price && self.inventory.len() < STORE_MAX
+            self.shop_max(id) > 0
         } else {
             let o = self.officer(p);
             o.can_equip(&self.items, &self.jobs, id) && self.gold as u32 >= price && self.inventory.len() < STORE_MAX
         };
         if ok {
-            sh.confirm = Some((id, 1, k));
+            ui.shop.as_mut().unwrap().confirm = Some((id, 1, k));
             self.sounds.push(super::Sound::Effect("SE02.WAV".into()));
         } else {
             self.sounds.push(super::Sound::Effect("SE00.WAV".into()));
@@ -317,14 +317,17 @@ impl<A: Assets> Engine<A> {
     }
 
     /// 道具最大数量：金钱·仓库空位·99 个（原作 99 − 持有）
-    fn shop_max(&self, id: u8) -> u32 {
+    pub(super) fn shop_max(&self, id: u8) -> u32 {
         let price = (self.item_price(id) as u32).max(1);
         let have = self.inventory.iter().filter(|x| x.0 == id).count() as u32;
-        (self.gold as u32 / price).min((STORE_MAX - self.inventory.len().min(STORE_MAX)) as u32).min(99u32.saturating_sub(have)).max(1)
+        (self.gold as u32 / price).min((STORE_MAX - self.inventory.len().min(STORE_MAX)) as u32).min(99u32.saturating_sub(have))
     }
 
     /// 购买（原作：扣钱并 SE10，武器·防具立即装备，原装备进入仓库）
     fn shop_buy(&mut self, ui: &mut EquipUi, p: usize, id: u8, qty: u32) {
+        if ui.shop.as_ref().is_some_and(|s| s.tools) && qty > self.shop_max(id) {
+            return;
+        }
         let price = self.item_price(id) as u32 * qty;
         if (self.gold as u32) < price {
             return;
@@ -517,6 +520,11 @@ impl<A: Assets> Engine<A> {
             let tools = ui.shop.as_ref().is_some_and(|s| s.tools);
             let selling = ui.shop.as_ref().is_some_and(|s| s.sell);
             let max = if !tools { 1 } else if selling { self.sell_rows(true).get(row).map_or(1, |r| r.3) } else { self.shop_max(id) };
+            if max == 0 {
+                ui.shop.as_mut().unwrap().confirm = None;
+                self.equip_ui = Some(ui);
+                return;
+            }
             let mut q = qty;
             let mut answer = None;
             if inp.tap {
@@ -871,9 +879,12 @@ impl<A: Assets> Engine<A> {
         let inventory = self.equip_rows(ui);
         let shop = ui.shop.clone();
         let gold = self.gold;
-        let have: Vec<usize> = inventory.iter().map(|&(id, _)| self.inventory.iter().filter(|x| x.0 == id).count()).collect();
-        let prices: Vec<i32> = inventory.iter().map(|&(id, _)| self.item_price(id)).collect();
-        let small: Vec<Option<Rc<Pic>>> = inventory.iter().map(|&(id, _)| self.icons.item(&items, id, &pal)).collect();
+        let mut have = [0usize; 256];
+        if shop.as_ref().is_some_and(|s| s.tools && !s.sell) {
+            for &(id, _) in &self.inventory {
+                have[id as usize] += 1;
+            }
+        }
         let big: Vec<Option<Rc<Pic>>> = (0..3u8).map(|s| Self::slot_item(&o, s).and_then(|(id, _)| self.icons.item_big(&items, id, &pal))).collect();
         let name = self.persons.get(p).map(|x| x.name.clone()).unwrap_or_default();
         let selling = shop.as_ref().is_some_and(|s| s.sell);
@@ -958,8 +969,8 @@ impl<A: Assets> Engine<A> {
                 scr.fill(LIST.0 + 4, y, LIST.2 - 28, ROW_H, navy);
             }
             let col = if selected { white } else if ok { TEXT } else { dark };
-            if let Some(Some(ic)) = small.get(i) {
-                scr.blit(ic, LIST.0 + 8, y + (ROW_H - ic.h as i32) / 2, Some(0));
+            if let Some(ic) = self.icons.item(&items, id, &pal) {
+                scr.blit(&ic, LIST.0 + 8, y + (ROW_H - ic.h as i32) / 2, Some(0));
             }
             let t = items.get(id as usize * 25 + 17).copied().unwrap_or(0xFF);
             let gear = item_cat(t) < 2;
@@ -984,14 +995,14 @@ impl<A: Assets> Engine<A> {
                 continue;
             }
             if let Some(sh) = &shop {
-                let pr = prices[i];
+                let pr = items.get(id as usize * 25 + 19).copied().unwrap_or(0) as i32 * 100;
                 let pcol = if selected { white } else if gold < pr { red } else { col };
                 let ef = effect_col(&items, id, lv);
                 let ps = format!("{pr}");
                 if sh.tools {
                     draw_text(scr, f, LIST.0 + 200 - text_w(&ef), y + 6, &ef, col);
                     draw_text(scr, f, LIST.0 + 262 - text_w(&ps), y + 6, &ps, pcol);
-                    let hs = format!("{}", have[i]);
+                    let hs = format!("{}", have[id as usize]);
                     draw_text(scr, f, LIST.0 + 320 - text_w(&hs), y + 6, &hs, col);
                 } else {
                     let tn = TYPE_NAMES[if t < 0x12 { t as usize >> 1 } else if t < 0x3F { 9 } else { 10 }];

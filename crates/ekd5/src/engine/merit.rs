@@ -83,6 +83,8 @@ const LIST_X: i32 = 52;
 const LIST_Y: i32 = 62;
 const COL_W: i32 = 92;
 const LIST_ROWS: usize = 13;
+const PAGE_SIZE: usize = LIST_ROWS * 2;
+const PAGE_BTN: [(i32, i32, i32, i32); 2] = [(52, 390, 56, 26), (176, 390, 56, 26)];
 const LIST_H: i32 = 24;
 const RX: i32 = 246;
 const RW: i32 = 344;
@@ -292,6 +294,15 @@ impl<A: Assets> Engine<A> {
             ui.sel = (ui.sel + self.roster.len() - 1) % self.roster.len();
             ui.reset_arm = false;
         }
+        let start = ui.sel / PAGE_SIZE * PAGE_SIZE;
+        if inp.pressed & key::PAGEUP != 0 {
+            ui.sel = start.saturating_sub(PAGE_SIZE);
+            ui.reset_arm = false;
+        }
+        if inp.pressed & key::PAGEDOWN != 0 && start + PAGE_SIZE < self.roster.len() {
+            ui.sel = start + PAGE_SIZE;
+            ui.reset_arm = false;
+        }
         // 键盘确定键 = 当前能力 +1；鼠标/触摸点击走下方按钮
         if inp.pressed & key::DECIDE != 0 && !inp.tap && !inp.click {
             let row = ui.row;
@@ -308,20 +319,19 @@ impl<A: Assets> Engine<A> {
                 if !inside((mx, my), WIN) {
                     close = true;
                 } else if my >= LIST_Y && my < LIST_Y + (LIST_ROWS as i32) * LIST_H && mx >= LIST_X && mx < LIST_X + COL_W * 2 {
-                    if mx >= LIST_X + COL_W {
-                        let row = ((my - LIST_Y) / LIST_H) as usize;
-                        let k = LIST_ROWS + row;
-                        if k < self.roster.len() {
-                            ui.sel = k;
-                            ui.reset_arm = false;
-                        }
-                    } else {
-                        let row = ((my - LIST_Y) / LIST_H) as usize;
-                        if row < self.roster.len() {
-                            ui.sel = row;
-                            ui.reset_arm = false;
-                        }
+                    let row = ((my - LIST_Y) / LIST_H) as usize;
+                    let col = usize::from(mx >= LIST_X + COL_W);
+                    let k = start + col * LIST_ROWS + row;
+                    if k < self.roster.len() {
+                        ui.sel = k;
+                        ui.reset_arm = false;
                     }
+                } else if self.roster.len() > PAGE_SIZE && inside((mx, my), PAGE_BTN[0]) {
+                    ui.sel = start.saturating_sub(PAGE_SIZE);
+                    ui.reset_arm = false;
+                } else if inside((mx, my), PAGE_BTN[1]) && start + PAGE_SIZE < self.roster.len() {
+                    ui.sel = start + PAGE_SIZE;
+                    ui.reset_arm = false;
                 } else if mx >= RX && mx < RX + RW && my >= STAT_Y && my < STAT_Y + 5 * STAT_H {
                     ui.row = ((my - STAT_Y) / STAT_H).clamp(0, 4) as usize;
                     ui.reset_arm = false;
@@ -409,15 +419,16 @@ impl<A: Assets> Engine<A> {
 
     pub fn render_merit(&mut self) {
         let Some(ui) = self.merit_ui.clone() else { return };
-        let roster = self.roster.clone();
+        let roster = &self.roster;
         if roster.is_empty() {
             return;
         }
         let sel = ui.sel.min(roster.len() - 1);
         let Some(person) = roster.get(sel).copied() else { return };
         let Some(o) = self.officers.get(&person).cloned() else { return };
-        let names: Vec<String> = roster
-            .iter()
+        let start = sel / PAGE_SIZE * PAGE_SIZE;
+        let names: Vec<String> = roster[start..]
+            .iter().take(PAGE_SIZE)
             .map(|&p| self.persons.get(p).map(|x| x.name.chars().filter(|c| !c.is_ascii_digit()).collect()).unwrap_or_default())
             .collect();
         let jobs = self.jobs.clone();
@@ -459,7 +470,7 @@ impl<A: Assets> Engine<A> {
             Some(c) => format!("升 1 点（面板 +2）需 {c} 功勋"),
             None => "能力已达上限".to_string(),
         };
-        let officer_text = format!("{}  Lv{}  {}", names.get(sel).cloned().unwrap_or_default(), o.level, job_name);
+        let officer_text = format!("{}  Lv{}  {}", names.get(sel - start).cloned().unwrap_or_default(), o.level, job_name);
         let last_text = match &last {
             Some(a) => format!("上一战：+{}（存活 {} · 敌编成 {} · 敌将 {}）", a.total, a.survivors, a.enemy_units, a.enemy_named),
             None => "上一战：—".to_string(),
@@ -477,17 +488,26 @@ impl<A: Assets> Engine<A> {
         draw_text(scr, f, WIN.0 + 12, WIN.1 + 26, &last_text, if last.is_some() { yellow } else { gray });
         draw_text(scr, f, RX, LIST_Y, &officer_text, white);
         // 左侧武将列表（两列，每列 13 行；原版可加入武将 ≤ 26）
-        let n = roster.len().min(LIST_ROWS * 2);
-        for k in 0..n {
+        for (k, name) in names.iter().enumerate() {
             let col = k / LIST_ROWS;
             let row = k % LIST_ROWS;
             let x = LIST_X + col as i32 * COL_W;
             let y = LIST_Y + row as i32 * LIST_H;
-            if k == sel {
+            if start + k == sel {
                 scr.fill(x - 2, y - 1, COL_W - 4, LIST_H - 1, sel_bg);
             }
-            let c = if k == sel { white } else { TEXT };
-            draw_text(scr, f, x, y, names.get(k).map(|s| s.as_str()).unwrap_or(""), c);
+            let c = if start + k == sel { white } else { TEXT };
+            let label = if text_w(name) > COL_W - 4 { name.chars().take(5).collect() } else { name.clone() };
+            draw_text(scr, f, x, y, &label, c);
+        }
+        if roster.len() > PAGE_SIZE {
+            let page = start / PAGE_SIZE + 1;
+            let pages = roster.len().div_ceil(PAGE_SIZE);
+            draw_text(scr, f, 114, 395, &format!("{page}/{pages}"), white);
+            for (i, &rect) in PAGE_BTN.iter().enumerate() {
+                let enabled = if i == 0 { page > 1 } else { page < pages };
+                draw_button(scr, f, rect, ["上页", "下页"][i], enabled, hover_m.is_some_and(|m| inside(m, rect)), hc);
+            }
         }
         scr.fill(RX - 12, LIST_Y, 1, 320, gray);
         // 能力行

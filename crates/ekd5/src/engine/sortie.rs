@@ -20,6 +20,8 @@ const LIST: (i32, i32) = (12, 26);
 const PICK: (i32, i32) = (12, 344);
 const COUNT_Y: i32 = 326;
 const TABS: [(i32, i32); 2] = [(300, 244), (300, 266)];
+const PAGE_SIZE: usize = 21;
+const PAGE_BTN: [(i32, i32, i32, i32); 2] = [(24, 278, 64, 26), (184, 278, 64, 26)];
 const OK_BTN: (i32, i32, i32, i32) = (436, 446, 88, 24);
 const CANCEL_BTN: (i32, i32, i32, i32) = (532, 446, 88, 24);
 const INFO_X: i32 = 420;
@@ -49,6 +51,17 @@ pub struct SortieUi {
     sort_focus: Option<u8>,
 }
 
+impl SortieUi {
+    fn page_start(&self) -> usize {
+        self.cursor.min(self.pids.len().saturating_sub(1)) / PAGE_SIZE * PAGE_SIZE
+    }
+
+    fn visible_slots(&self) -> std::ops::Range<usize> {
+        let start = self.page_start();
+        start..(start + PAGE_SIZE).min(self.pids.len())
+    }
+}
+
 impl<A: Assets> Engine<A> {
     /// 出击候选与必须出击数量（原作 FUN_0041aac4）：曹操若不在不可列表中则必须出击，
     /// 接着是必须出击列表中已加入的武将，然后是未禁止且已加入的武将。最大 = max(规则最大值, 必须数)
@@ -65,11 +78,11 @@ impl<A: Assets> Engine<A> {
         }
         let forced = pids.len();
         for &p in &roster {
-            if !pids.contains(&p) && !rule.excluded.contains(&p) {
+            if !pids[..forced].contains(&p) && !rule.excluded.contains(&p) {
                 pids.push(p);
             }
         }
-        (pids, forced, rule.max.max(forced))
+        (pids, forced, rule.max.max(forced).min(15))
     }
 
     /// 不选直接决定（测试自动推进·无画面）：必须出击 + 从前往后直到最大值
@@ -134,13 +147,7 @@ impl<A: Assets> Engine<A> {
             })
             .collect();
         let mut order: Vec<usize> = (0..ui.pids.len()).collect();
-        for i in 1..order.len() {
-            let mut j = i;
-            while j > 0 && keys[order[j]] > keys[order[j - 1]] {
-                order.swap(j, j - 1);
-                j -= 1;
-            }
-        }
+        order.sort_by_key(|&i| std::cmp::Reverse(keys[i]));
         ui.order = order;
     }
 
@@ -154,7 +161,8 @@ impl<A: Assets> Engine<A> {
             }
             ui.bg = Some(v);
         }
-        for &p in &ui.pids.clone() {
+        let visible = ui.visible_slots().map(|slot| ui.pids[ui.order[slot]]);
+        for p in visible.chain(ui.chosen.iter().copied()) {
             if !ui.sprites.contains_key(&p) {
                 let o = self.officer(p);
                 let idx = super::battle::sprite_index(p, o.job, super::battle::Side::Player);
@@ -194,14 +202,14 @@ impl<A: Assets> Engine<A> {
     /// 出击选择输入。决定 Some(Some(所选武将)), 取消 Some(None)（仅从本阵打开时）
     pub fn update_sortie(&mut self) -> Option<Option<Vec<usize>>> {
         let mut ui = self.sortie_ui.take()?;
-        let _ = self.load_sortie(&mut ui);
+        let start = ui.page_start();
         let inp = self.input.clone();
         let n = ui.pids.len();
         let cell = |slot: usize| (LIST.0 + (slot % 7) as i32 * 56 + 8, LIST.1 + (slot / 7) as i32 * 72 + 8);
         let inside = |(mx, my): (i32, i32), (x, y, w, h): (i32, i32, i32, i32)| mx >= x && mx < x + w && my >= y && my < y + h;
         if let Some(m) = super::ui::hover_selection(&inp) {
-            for slot in 0..n {
-                let (x, y) = cell(slot);
+            for slot in ui.visible_slots() {
+                let (x, y) = cell(slot - start);
                 if inside(m, (x, y, 56, 64)) {
                     ui.cursor = slot;
                     ui.info = ui.order[slot];
@@ -229,10 +237,17 @@ impl<A: Assets> Engine<A> {
         };
         if inp.tap {
             if let Some(m) = inp.mouse {
-                for slot in 0..n {
-                    let (x, y) = cell(slot);
+                for slot in ui.visible_slots() {
+                    let (x, y) = cell(slot - start);
                     if inside(m, (x, y, 56, 64)) {
                         act(self, &mut ui, slot);
+                    }
+                }
+                if n > PAGE_SIZE {
+                    if inside(m, PAGE_BTN[0]) {
+                        ui.cursor = start.saturating_sub(PAGE_SIZE);
+                    } else if inside(m, PAGE_BTN[1]) && start + PAGE_SIZE < n {
+                        ui.cursor = start + PAGE_SIZE;
                     }
                 }
                 // 出击板：点击则移除
@@ -287,6 +302,12 @@ impl<A: Assets> Engine<A> {
                     ui.sort_focus = None;
                 }
             } else {
+                if p & key::PAGEUP != 0 {
+                    ui.cursor = start.saturating_sub(PAGE_SIZE);
+                }
+                if p & key::PAGEDOWN != 0 && start + PAGE_SIZE < n {
+                    ui.cursor = start + PAGE_SIZE;
+                }
                 if p & key::RIGHT != 0 {
                     ui.cursor = (ui.cursor + 1) % total;
                 }
@@ -317,6 +338,10 @@ impl<A: Assets> Engine<A> {
         if cancelled {
             return Some(None);
         }
+        if ui.cursor < n {
+            ui.info = ui.order[ui.cursor];
+        }
+        let _ = self.load_sortie(&mut ui);
         self.sortie_ui = Some(ui);
         None
     }
@@ -349,7 +374,8 @@ impl<A: Assets> Engine<A> {
         scr.blit(&bg[3], LIST.0, LIST.1, None);
         // 变暗（原作 FUN_00432a30 6：每通道 4 位 −6）
         let darken: Vec<u8> = (0..256usize).map(|c| if c == 0 { 0 } else { nearest(&pal, [pal[c][0].saturating_sub(96), pal[c][1].saturating_sub(96), pal[c][2].saturating_sub(96)]) }).collect();
-        for (slot, &k) in ui.order.iter().enumerate() {
+        for (slot, index) in ui.visible_slots().enumerate() {
+            let k = ui.order[index];
             let p = ui.pids[k];
             let (x, y) = (LIST.0 + (slot % 7) as i32 * 56 + 8, LIST.1 + (slot / 7) as i32 * 72 + 8);
             let chosen = ui.chosen.contains(&p);
@@ -383,8 +409,19 @@ impl<A: Assets> Engine<A> {
             let edge = if !chosen { 0x3A } else if k < ui.forced { 0x28 } else { 0x1F };
             draw_text_outlined(scr, f, x, y + 28, &format!("{lv}"), 0x12, edge);
             let name: String = self.persons.get(p).map_or("", |x| x.name.as_str()).chars().filter(|c| !c.is_ascii_digit()).collect();
+            let name = if text_width(&name) > 56 { name.chars().take(3).collect() } else { name };
             let w = text_width(&name);
             draw_text_outlined(scr, f, x + (48 - w) / 2, y + 48, &name, 0x12, black);
+        }
+        if ui.pids.len() > PAGE_SIZE {
+            let page = ui.page_start() / PAGE_SIZE + 1;
+            let pages = ui.pids.len().div_ceil(PAGE_SIZE);
+            draw_text(scr, f, 106, 283, &format!("{page}/{pages}"), white);
+            for (i, &(x, y, w, h)) in PAGE_BTN.iter().enumerate() {
+                let enabled = if i == 0 { page > 1 } else { page < pages };
+                etched(scr, x, y, w, h, white, dark);
+                draw_text(scr, f, x + 8, y + 5, ["上页", "下页"][i], if enabled { white } else { gray });
+            }
         }
         // 排序按钮
         let labels = ["按部队属性", "<等级>", "<攻击力>", "<精神力>", "<防御力>"];
@@ -419,7 +456,8 @@ impl<A: Assets> Engine<A> {
         // 键盘光标
         let n = ui.pids.len();
         if ui.cursor < n {
-            let (x, y) = (LIST.0 + (ui.cursor % 7) as i32 * 56 + 8, LIST.1 + (ui.cursor / 7) as i32 * 72 + 8);
+            let slot = ui.cursor - ui.page_start();
+            let (x, y) = (LIST.0 + (slot % 7) as i32 * 56 + 8, LIST.1 + (slot / 7) as i32 * 72 + 8);
             rect(scr, x - 2, y - 2, 52, 68, white);
         }
         // 武将信息

@@ -29,6 +29,8 @@ pub const MAX_TERRAIN_EFFECT: u8 = 20;
 pub const MAX_TERRAIN_COST: u8 = 10;
 pub const ITEM_COUNT: usize = 0x68;
 pub const PERSON_LIMIT: usize = 512;
+pub(super) const JOB_COUNT: usize = 53;
+pub(super) const MOVE_ROWS: usize = 27;
 pub const OFFICER_FIELDS: usize = 14;
 pub const JOB_FIELDS: usize = 8;
 
@@ -181,7 +183,7 @@ fn draw_button(scr: &mut Screen, f: &Font, r: (i32, i32, i32, i32), label: &str,
 
 // DATA.E5 的 53 个兵种、27 组地形。拒绝整行截断和空表，避免读档后跳过原表加载。
 pub(super) fn decode_tables(jobs: &str, terrain: &str) -> Option<(Vec<u8>, Vec<u8>)> {
-    if jobs.len() != 53 * 27 * 2 || terrain.len() != 27 * 60 * 2 {
+    if jobs.len() != JOB_COUNT * 27 * 2 || terrain.len() != MOVE_ROWS * 60 * 2 {
         return None;
     }
     Some((hex_decode(jobs)?, hex_decode(terrain)?))
@@ -201,11 +203,11 @@ impl<A: Assets> Engine<A> {
     }
 
     pub fn trainer_job_count(&self) -> usize {
-        self.jobs.len() / 27
+        (self.jobs.len() / 27).min(JOB_COUNT)
     }
 
     pub fn trainer_move_rows(&self) -> usize {
-        self.terrain_tab.len() / 60
+        (self.terrain_tab.len() / 60).min(MOVE_ROWS)
     }
 
     pub fn trainer_person_limit(&self) -> usize {
@@ -215,7 +217,11 @@ impl<A: Assets> Engine<A> {
     /// 可编辑的武将：已加入的顺序 + 已存在但不在 roster 的武将
     pub fn trainer_officer_ids(&self) -> Vec<usize> {
         let mut v = self.roster.clone();
-        let mut extra: Vec<usize> = self.officers.keys().copied().filter(|p| !self.roster.contains(p)).collect();
+        if self.officers.len() == v.len() && v.iter().all(|p| self.officers.contains_key(p)) {
+            return v;
+        }
+        let joined: std::collections::HashSet<_> = v.iter().copied().collect();
+        let mut extra: Vec<usize> = self.officers.keys().copied().filter(|p| !joined.contains(p)).collect();
         extra.sort_unstable();
         v.extend(extra);
         v
@@ -611,6 +617,9 @@ impl<A: Assets> Engine<A> {
         if id as usize >= ITEM_COUNT || self.items.len() < id as usize * 25 + 25 || self.inventory.len() >= STORE_MAX {
             return false;
         }
+        if item_name(&self.items, id).trim().is_empty() || self.items[id as usize * 25 + 17] == 0xFF {
+            return false;
+        }
         if self.is_treasure(id) && !self.missing_treasures().contains(&id) {
             return false;
         }
@@ -655,7 +664,7 @@ impl<A: Assets> Engine<A> {
             return false;
         }
         let Some(r) = self.person_data.get(p * 32..p * 32 + 32) else { return false };
-        if r[0] == 0 || r[26] as usize >= self.trainer_job_count() || r[23..25] == [0, 0] {
+        if self.persons[p].name.trim().is_empty() || r[0] == 0 || r[26] as usize >= self.trainer_job_count() || r[23..25] == [0, 0] {
             return false;
         }
         self.join_officer(p, 0);
@@ -1213,11 +1222,12 @@ impl<A: Assets> Engine<A> {
         let terrain_tab = self.terrain_tab.clone();
         let job_names = self.job_names.clone();
         let terrain_names = self.terrain_names.clone();
-        let persons = self.persons.clone();
-        let roster = self.roster.clone();
-        let inventory = self.inventory.clone();
+        let persons = &self.persons;
+        let roster = &self.roster;
+        let inventory = &self.inventory;
         let gold = self.gold;
         let inventory_len = inventory.len();
+        let mut officer_count = 0;
         let mut officer_list: Vec<(usize, String)> = Vec::new();
         let mut officer_view: Option<(usize, crate::officer::Officer, String)> = None;
         let mut job_list: Vec<(usize, String)> = Vec::new();
@@ -1226,7 +1236,9 @@ impl<A: Assets> Engine<A> {
         match ui.page {
             PAGE_OFFICER => {
                 let ids = self.trainer_officer_ids();
-                for &p in &ids {
+                officer_count = ids.len();
+                let top = top_of(ui.officer_sel.min(ids.len().saturating_sub(1)), ids.len(), LIST_ROWS);
+                for &p in ids.iter().skip(top).take(LIST_ROWS) {
                     let n = persons.get(p).map(|x| x.name.chars().filter(|c| !c.is_ascii_digit()).collect()).unwrap_or_default();
                     officer_list.push((p, n));
                 }
@@ -1325,20 +1337,19 @@ impl<A: Assets> Engine<A> {
         draw_button(scr, f, SEARCH, "搜索", true, hover_m.is_some_and(|m| inside(m, SEARCH)), hc);
         match ui.page {
             PAGE_OFFICER => {
-                let ids: Vec<usize> = officer_list.iter().map(|x| x.0).collect();
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("已加入武将（{}）", ids.len()), white);
-                if ids.is_empty() {
+                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("已加入武将（{}）", officer_count), white);
+                if officer_count == 0 {
                     draw_text(scr, f, LIST_X, ROW_Y, "（无）", dark);
                 } else {
-                    let sel = ui.officer_sel.min(ids.len() - 1);
-                    let top = top_of(sel, ids.len(), LIST_ROWS);
-                    for row in 0..LIST_ROWS.min(ids.len().saturating_sub(top)) {
+                    let sel = ui.officer_sel.min(officer_count - 1);
+                    let top = top_of(sel, officer_count, LIST_ROWS);
+                    for (row, (id, name)) in officer_list.iter().enumerate() {
                         let k = top + row;
                         let y = ROW_Y + row as i32 * ROW_H;
                         if k == sel {
                             scr.fill(LIST_X - 2, y - 1, LIST_W - 2, ROW_H, sel_bg);
                         }
-                        draw_text(scr, f, LIST_X, y, &format!("{:>3} {}", ids[k], officer_list[k].1), if k == sel { white } else { TEXT });
+                        draw_text(scr, f, LIST_X, y, &format!("{id:>3} {name}"), if k == sel { white } else { TEXT });
                     }
                 }
                 scr.fill(RX - 10, ROW_Y - 4, 1, 300, dark);
@@ -1780,6 +1791,130 @@ mod tests {
         b.units[foe].hp = 0;
         assert!(super::super::battle_won(b));
         assert!(b.units[player].hp > 0);
+    }
+
+    #[test]
+    fn trainer_large_roster_pages_and_save_roundtrip() {
+        let Some(mut e) = data_engine() else { return };
+        e.merit_mode = true;
+        e.font = Some(crate::font::Font { all: Vec::new(), ank: Vec::new() });
+        let start = std::time::Instant::now();
+        for p in 0..PERSON_LIMIT {
+            e.trainer_join_person(p);
+        }
+        let recruited = e.roster.len();
+        assert!(!e.trainer_join_person(PERSON_LIMIT));
+        assert!(!e.trainer_add_item(ITEM_COUNT as u8, 1));
+        assert!(!e.trainer_set_job_field(JOB_COUNT, 0, 1));
+        assert!(!e.trainer_set_terrain_field(MOVE_ROWS, 0, 0, 1));
+        assert!(recruited > 35);
+        assert!(!e.trainer_join_person(511));
+        let treasure = (0..ITEM_COUNT as u8).find(|&id| e.is_treasure(id) && e.trainer_add_item(id, 9)).unwrap();
+        assert!(!e.trainer_add_item(treasure, 1));
+        while e.inventory.len() < STORE_MAX {
+            assert!(e.trainer_add_item(88, 1));
+        }
+        assert!(!e.trainer_add_item(88, 1));
+        e.gold = MAX_GOLD;
+        assert_eq!(e.shop_max(88), 0);
+        let add_time = start.elapsed();
+        e.open_camp(1);
+        let raw = e.quick_save().unwrap();
+        let snapshot = e.snapshot();
+        let mut restored = data_engine().unwrap();
+        assert!(restored.quick_restore(&raw));
+        let mut bad: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        bad["roster"][0] = 511.into();
+        assert!(!restored.quick_restore(&bad.to_string()));
+        bad["roster"][0] = 0.into();
+        bad["inventory"][0][0] = 255.into();
+        assert!(!restored.quick_restore(&bad.to_string()));
+        assert!(!restored.restore(&snapshot.replacen(";0,1,2,", ";0,0,2,", 1)));
+        assert_eq!(restored.roster, e.roster);
+        assert_eq!(restored.inventory, e.inventory);
+        assert!(restored.restore(&snapshot));
+        assert!(restored.load_base());
+        assert_eq!(restored.roster, e.roster);
+        assert_eq!(restored.inventory, e.inventory);
+        assert!(restored.officers[&511].trainer_exp);
+        let rule = SortieRule::from_args(7, &[]);
+        assert_eq!(e.auto_sortie(&rule).len(), 7);
+        assert_eq!(e.auto_sortie(&SortieRule::from_args(100, &[])).len(), 15);
+        assert!(e.open_sortie(rule, None).is_none());
+        let start = std::time::Instant::now();
+        for _ in 0..recruited.div_ceil(21) {
+            e.input = Input { tap: true, mouse: Some((198, 290)), ..Default::default() };
+            e.update_sortie();
+            e.render_sortie();
+        }
+        e.input = Input { tap: true, mouse: Some((30, 42)), ..Default::default() };
+        e.update_sortie();
+        e.render_sortie();
+        let ui = e.sortie_ui.take().unwrap();
+        assert_eq!(ui.chosen.len(), 2);
+        assert!(ui.chosen[1] >= 21);
+        assert_eq!(ui.chosen[1], (recruited - 1) / 21 * 21);
+        e.open_merit();
+        for _ in 0..recruited.div_ceil(26) {
+            e.input = Input { tap: true, mouse: Some((190, 400)), ..Default::default() };
+            e.update_merit();
+            e.render_merit();
+        }
+        assert_eq!(e.merit_ui.take().unwrap().sel, (recruited - 1) / 26 * 26);
+        e.open_equip();
+        e.equip_ui.as_mut().unwrap().top = STORE_MAX - 10;
+        e.render_equip();
+        e.equip_ui = None;
+        e.open_trainer();
+        for page in 0..5 {
+            let ui = e.trainer_ui.as_mut().unwrap();
+            ui.page = page;
+            ui.officer_sel = recruited - 1;
+            ui.join_sel = 511;
+            ui.inv_sel = STORE_MAX - 1;
+            ui.searching = true;
+            let rows = e.trainer_search("");
+            assert!(!rows.is_empty());
+            e.trainer_search_finish(None);
+            e.render_trainer();
+        }
+        eprintln!("recruited={recruited} items={} add={add_time:?} quick={} snapshot={} views={:?}", e.inventory.len(), raw.len(), snapshot.len(), start.elapsed());
+    }
+
+    #[test]
+    fn trainer_turn_save_keeps_edited_gear_and_tables() {
+        let Some(mut e) = data_engine() else { return };
+        add_roster(&mut e, &[0]);
+        assert!(e.trainer_join_person(511));
+        e.trainer_set_officer_job(511, 0);
+        assert!(e.trainer_set_officer_job(511, 52));
+        e.trainer_set_terrain_field(26, 29, 1, 1);
+        assert!(e.trainer_set_terrain_field(26, 29, 1, 255));
+        e.trainer_set_job_field(52, 7, 1);
+        assert!(e.trainer_set_job_field(52, 7, 10));
+        e.officers.get_mut(&0).unwrap().weapon = Some((25, 9));
+        e.stage = 1;
+        e.turn_autosave = true;
+        let mut b = Battle::new(0, e.jobs.clone(), e.terrain_tab.clone());
+        b.items = e.items.clone();
+        b.started = true;
+        b.phase = super::super::battle::Phase::TurnBanner { t: 45, side: Side::Player };
+        b.units.push(b.make_unit(e.officers[&0].clone(), Side::Player, 0, 0));
+        b.units.push(b.make_unit(e.officers[&511].clone(), Side::Player, 1, 0));
+        b.sortie = vec![0, 511];
+        e.scene = Scene::Battle(Box::new(b));
+        e.update_battle();
+        let raw = e.turn_save_out.take().unwrap();
+        let mut restored = data_engine().unwrap();
+        assert!(restored.quick_restore(&raw));
+        let mut vm = crate::vm::Vm::new(Rc::new(crate::eex::Script { data: vec![], sections: vec![] }));
+        assert!(restored.apply_quick(&mut vm));
+        let b = restored.battle_mut().unwrap();
+        assert_eq!(b.units[0].off.weapon, Some((25, 9)));
+        assert_eq!(b.units[1].job, 52);
+        assert_eq!(b.jobs[52 * 27], 10);
+        assert_eq!(b.terrain_tab[26 * 60 + 59], 255);
+        assert_eq!(b.sortie, [0, 511]);
     }
 
     #[test]

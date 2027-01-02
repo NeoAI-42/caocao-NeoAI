@@ -2063,34 +2063,35 @@
     if (!raw) return false;
     try { return EKD5SaveIO.isAutoWrapper(JSON.parse(raw)); } catch (_) { return false; }
   }
-  function latestTurnSave() {
-    let newestSlot = 0, maxSeq = 0;
+  function turnSaveSlots() {
+    let newestSlot = 0, maxSeq = 0, oldestSlot = 0, minSeq = Infinity;
+    const writable = new Set();
     for (let i = AUTO_SLOT_FIRST; i <= AUTO_SLOT_LAST; i++) {
       const v = ls.get("ekd5-slot-" + i);
-      if (!v) continue;
+      if (!v) { writable.add(i); continue; }
       try {
         const j = JSON.parse(v);
         if (EKD5SaveIO.isAutoWrapper(j)) {
           const seq = Number(j.seq) || 0;
+          writable.add(i);
+          if (seq < minSeq) { oldestSlot = i; minSeq = seq; }
           if (!newestSlot || seq > maxSeq) { newestSlot = i; maxSeq = seq; }
         }
       } catch (_) {}
     }
-    return { newestSlot, maxSeq };
+    return { newestSlot, maxSeq, oldestSlot, writable };
   }
   async function storeTurnAutoSave(rawQuick) {
     if (!rawQuick || !rawQuick.trim().startsWith("{")) return { ok: false, reason: "无存档数据" };
     let q;
     try { q = JSON.parse(rawQuick); } catch (_) { return { ok: false, reason: "存档格式错误" }; }
-    const { newestSlot, maxSeq } = latestTurnSave();
+    const { newestSlot, maxSeq, oldestSlot, writable } = turnSaveSlots();
     const start = newestSlot ? (newestSlot > AUTO_SLOT_FIRST ? newestSlot - 1 : AUTO_SLOT_LAST) : AUTO_SLOT_LAST;
     let target = 0;
     for (let k = 0; k < AUTO_SLOT_COUNT; k++) {
       let s = start - k;
       while (s < AUTO_SLOT_FIRST) s += AUTO_SLOT_COUNT;
-      const v = ls.get("ekd5-slot-" + s);
-      if (!v) { target = s; break; }
-      if (isAutoSlotValue(v)) { target = s; break; }
+      if (writable.has(s)) { target = s; break; }
       // 手动存档：跳过，绝不覆盖
     }
     if (!target) return { ok: false, reason: "自动存档位都被手动存档占用" };
@@ -2099,7 +2100,16 @@
     else if (Array.isArray(q.place) && (q.place[1] || q.place[0])) meta.label = q.place[1] || q.place[0];
     else meta.label = q.camp_section !== undefined && q.camp_section !== null ? "本阵" : "自动";
     const wrapped = await EKD5SaveIO.wrapAuto(rawQuick, meta);
-    if (!ls.set("ekd5-slot-" + target, wrapped)) return { ok: false, reason: "存储空间不足" };
+    const current = ls.get("ekd5-slot-" + target);
+    if (current && !isAutoSlotValue(current)) return { ok: false, reason: "存档位已被手动存档占用" };
+    if (!ls.set("ekd5-slot-" + target, wrapped)) {
+      // 大名册可能在 300 格用完前耗尽浏览器配额。只尝试原位替换最早的自动档。
+      if (!oldestSlot || oldestSlot === target || !isAutoSlotValue(ls.get("ekd5-slot-" + oldestSlot))
+          || !ls.set("ekd5-slot-" + oldestSlot, wrapped)) {
+        return { ok: false, reason: "存储空间不足" };
+      }
+      target = oldestSlot;
+    }
     ls.set("ekd5-slot-" + target + "-time", meta.time);
     return { ok: true, slot: target };
   }
