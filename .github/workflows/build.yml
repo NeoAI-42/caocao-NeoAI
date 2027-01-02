@@ -266,15 +266,49 @@ jobs:
       - name: Install Node dependencies
         run: npm ci --prefix shell
       - name: Ensure CocoaPods
-        run: command -v pod >/dev/null || brew install cocoapods
+        run: |
+          set -e
+          shopt -s nullglob
+          for d in /usr/local/lib/ruby/gems/*/bin /opt/homebrew/lib/ruby/gems/*/bin; do
+            if [ -x "$d/pod" ]; then export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"; fi
+          done
+          command -v pod >/dev/null || brew install cocoapods
+          pod --version
       - name: Apply version
         run: node scripts/platform/version.mjs set "${{ needs.core.outputs.version }}"
       - name: Build simulator app
         run: |
+          set -e
           xcodebuild -version
           cd shell
           npx tauri ios init --ci --skip-targets-install
-          npx tauri ios build --debug --target x86_64 --no-sign --ci
+          # Intel 运行器上 `tauri ios build` 的 archive 步骤会误选 Any iOS Device 并以 x86_64 构建 iphoneos，必然失败
+          # （Tauri issue #14453）。改为让 Tauri CLI 的 --open 模式提供选项服务，再用 xcodebuild build 显式构建 x86_64 模拟器。
+          npx tauri ios build --debug --target x86_64 --no-sign --ci --open > /tmp/tauri-ios-open.log 2>&1 &
+          TAURI_PID=$!
+          trap 'kill $TAURI_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            [ -f src-tauri/gen/apple/.tauri/cli-options-server.json ] && break
+            sleep 1
+          done
+          if [ ! -f src-tauri/gen/apple/.tauri/cli-options-server.json ]; then
+            cat /tmp/tauri-ios-open.log
+            exit 1
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          p = next(Path("src-tauri/gen/apple").glob("*.xcodeproj/project.pbxproj"))
+          s = p.read_text()
+          s2 = s.replace("${ARCHS:?}", "${ARCHS:-x86_64}")
+          if s2 == s:
+              raise SystemExit("未找到 ARCHS:? 脚本片段")
+          p.write_text(s2)
+          PY
+          xcodebuild -workspace src-tauri/gen/apple/ekd5-app.xcworkspace \
+            -scheme ekd5-app_iOS -configuration debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath src-tauri/gen/apple/build \
+            ARCHS=x86_64 build
       - name: Simulator smoke test and package
         run: |
           set -e
