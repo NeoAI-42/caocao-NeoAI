@@ -591,23 +591,13 @@ impl Story {
     }
 }
 
-/// 窗口（原作 FUN_004752f2）：铺 32×48 灰白花纹，右·下 3px 灰色阴影，上·左 1px 亮边
+/// 窗口底色：复古中性灰（#C0C0C0），平涂、不铺底纹（高清重置方案 A）
+pub const WINDOW_BG: [u8; 3] = [192, 192, 192];
+
+/// 窗口（原作 FUN_004752f2 为 32×48 底纹；高清重置方案 A 改为纯色）：复古中性灰平涂，右·下 3px 灰色阴影，上·左 1px 亮边
 pub fn frame_box(scr: &mut Screen, x: i32, y: i32, w: i32, h: i32) {
-    match scr.window_tex.take() {
-        Some(t) => {
-            let mut ty = y;
-            while ty < y + h {
-                let mut tx = x;
-                while tx < x + w {
-                    scr.blit_rect(&t, 0, 0, (x + w - tx).min(32), (y + h - ty).min(48), tx, ty, None);
-                    tx += 32;
-                }
-                ty += 48;
-            }
-            scr.window_tex = Some(t);
-        }
-        None => scr.fill(x, y, w, h, 30),
-    }
+    let bg = palette::nearest(&scr.pal, WINDOW_BG);
+    scr.fill(x, y, w, h, bg);
     for k in 0..3 {
         let c = 24 + k as u8 * 2; // 灰阶阴影：144 / 112 / 80
         scr.fill(x + k, y + h + k, w, 1, c);
