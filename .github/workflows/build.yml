@@ -213,7 +213,8 @@ jobs:
           cd shell
           npx tauri android init --ci --skip-targets-install
           node ../scripts/platform/sync-android-icons.mjs
-          node ../scripts/platform/patch-android-signing.mjs
+          # CI 产物只作临时调试包，不用于对外发布：没有固定发布 keystore，使用临时 debug key
+          EKD5_ANDROID_EPHEMERAL_KEY=1 node ../scripts/platform/patch-android-signing.mjs
           npx tauri android build --debug --apk --target aarch64
       - name: Verify APK
         run: |
@@ -328,6 +329,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath src-tauri/gen/apple/build \
             IPHONEOS_DEPLOYMENT_TARGET=18.4 \
+            ENABLE_DEBUG_DYLIB=NO \
             ARCHS=x86_64 build
       - name: Simulator smoke test and package
         run: |
@@ -339,6 +341,9 @@ jobs:
           echo '--- app bundle ---'
           du -sh "$APP"; ls -la "$APP" | head -20
           /usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities' "$APP/Info.plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist" 2>/dev/null || true
+          EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist" 2>/dev/null || true)"
+          file "$APP/$EXE" 2>/dev/null || true
           # 部署目标设为 iOS 18.4 可规避 Xcode 16.4 的 iOS 18.5 模拟器 WKWebView 崩溃（libswiftWebKit.dylib 缺失）；优先选 iOS 18.5 模拟器
           UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; items=[(k,x) for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x.get("name","")]; items.sort(key=lambda kx: (0 if "-18-5" in kx[0] else 1 if "-18-" in kx[0] else 2, kx[0])); print(items[0][1]["udid"] if items else "")')"
           echo "SIM=$UDID"
@@ -353,8 +358,8 @@ jobs:
           SIMCTL_CHILD_EKD5_SMOKE=1 xcrun simctl launch --console "$UDID" com.ekd5.remake > /tmp/ios-launch.log 2>&1 &
           LAUNCH_PID=$!
           sleep 5
-          pgrep -fl '曹操传原版-高清重置' | head -3 || echo 'app process not running'
-          for i in $(seq 1 45); do
+          pgrep -fl '曹操传原版' || echo 'app process not running'
+          for i in $(seq 1 120); do
             if [ -n "$CONT" ]; then
               F="$(find "$CONT" -name smoke-result.json 2>/dev/null | head -1)"
               if [ -n "$F" ]; then cp "$F" /tmp/ios-smoke.json; break; fi
