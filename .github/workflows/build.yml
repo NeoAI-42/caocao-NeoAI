@@ -304,7 +304,7 @@ jobs:
               raise SystemExit("未找到 ARCHS:? 脚本片段")
           p.write_text(s2)
           PY
-          xcodebuild -workspace src-tauri/gen/apple/ekd5-app.xcworkspace \
+          xcodebuild -project src-tauri/gen/apple/ekd5-app.xcodeproj \
             -scheme ekd5-app_iOS -configuration debug -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath src-tauri/gen/apple/build \
