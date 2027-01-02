@@ -248,8 +248,6 @@ pub struct Engine<A: Assets> {
     pub merit_default: bool,
     /// 金手指：已做过实际修改（存档持久化；未修改时 false = 原版）
     pub trainer_on: bool,
-    /// 金手指：宿主偏好（默认关；仅用于未修改存档开放本阵入口）
-    pub trainer_pref: bool,
     /// 金手指：本次会话已打开但尚未实际修改（不写入存档）
     pub trainer_open: bool,
     /// 金手指：打开时暂存的修改前存档，首次实际修改时交给宿主备份
@@ -432,7 +430,6 @@ impl<A: Assets> Engine<A> {
             last_merit_award: None,
             merit_default: false,
             trainer_on: false,
-            trainer_pref: false,
             trainer_open: false,
             trainer_pending_backup: None,
             trainer_backup_out: None,

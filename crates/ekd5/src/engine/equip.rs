@@ -161,7 +161,7 @@ pub fn effect_text(items: &[u8], id: u8, lv: u8) -> String {
 }
 
 /// 追加效果文字（原作 FUN_00464154）：仅固有武器·防具
-fn extra_text(items: &[u8], id: u8) -> String {
+pub(super) fn extra_text(items: &[u8], id: u8) -> String {
     if item_unique(items, id) { special_text(items, id) } else { String::new() }
 }
 

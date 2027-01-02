@@ -108,19 +108,13 @@ body.rotccw #app { left: 0; top: 100vh; transform: rotate(-90deg); }
 .panelTitle { font-size: 20px; font-weight: 700; color: #4c2e1b; letter-spacing: 4px; text-align: center; padding-bottom: 8px; border-bottom: 1px solid #876b49; margin-bottom: 2px; flex: none; }
 .modal { display: none; position: fixed; inset: 0; z-index: 35; background: rgba(16,11,7,.62); align-items: center; justify-content: center; box-sizing: border-box; touch-action: auto;
   padding: max(var(--modal-gap), env(safe-area-inset-top)) max(var(--modal-gap), env(safe-area-inset-right)) max(var(--modal-gap), env(safe-area-inset-bottom)) max(var(--modal-gap), env(safe-area-inset-left)); }
-#trainerSearch { width: min(440px, 92vw); height: min(460px, 88vh); max-height: 88dvh;
-  padding: 14px; box-sizing: border-box; background: #d5bc91 url("ui/paper.jpg") center / cover;
-  color: #39281a; border: 2px solid #67472b; font: 16px/1.4 system-ui, sans-serif; touch-action: auto; }
-#trainerSearch[open] { display: flex; flex-direction: column; gap: 8px; }
-#trainerSearch::backdrop { background: rgba(16,11,7,.62); }
-#trainerSearch header { display: flex; gap: 6px; }
-#trainerSearch input { flex: 1; min-width: 0; padding: 8px; font: inherit; color: #39281a; background: #fff8e7;
-  user-select: text; -webkit-user-select: text; touch-action: auto; border: 1px solid #80613e; }
-#trainerSearch button { font: inherit; padding: 8px 10px; border: 1px solid #875e39; color: #39281a;
-  background: #ead6b0; touch-action: manipulation; cursor: pointer; }
-#trainerResults { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
-#trainerResults button { display: block; width: 100%; text-align: left; border-width: 0 0 1px; touch-action: pan-y; }
-#trainerResults button[aria-selected="true"], #trainerResults button:hover { color: #fff9dc; background: #65452d; }
+#trainerQuery, #trainerLevel {
+  position: absolute; z-index: 2; box-sizing: border-box; padding: 0 4px;
+  background: #263c56; color: #fff; border: 1px solid #96a4b6; border-radius: 0;
+  font: 16px system-ui, sans-serif; touch-action: auto; user-select: text; -webkit-user-select: text;
+}
+#trainerQuery::placeholder { color: #d6dfeb; }
+#trainerQuery:focus, #trainerLevel:focus { outline: 2px solid #e0d030; }
 #sndPanel { position: relative; width: min(540px, calc(100vw - 2 * var(--modal-gap))); max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); display: flex; flex-direction: column; gap: 14px;
   padding: 22px 30px 18px; box-sizing: border-box; touch-action: auto; color: #39281a; font-family: inherit;
   background: #d5bc91 url("ui/paper.jpg") center / cover; border: 1px solid #ad8b57; outline: 5px solid #2a1912;
@@ -425,6 +419,8 @@ body.compact #cover button { height: min(calc(var(--vw) * .078), calc((var(--vh)
   <div id="fame"><span id="fameTop" class="fameLabel"><span>幻想</span><b id="fameTopN">-</b></span><div id="fameBox"><canvas id="fameCv" width="200" height="8"></canvas></div><span id="fameBot" class="fameLabel"><b id="fameBotN">-</b><span>史实</span></span></div>
 <div id="safeProbe" style="position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"></div>
   <div id="stage"><canvas id="screen" width="640" height="480"></canvas>
+    <input hidden id="trainerQuery" type="text" placeholder="名称或编号" aria-label="名称或编号" autocomplete="off" maxlength="48">
+    <input hidden id="trainerLevel" type="text" inputmode="numeric" aria-label="本次添加等级" autocomplete="off">
     <section id="cover" aria-label="三国志曹操传" hidden>
       <canvas id="coverArt" width="640" height="400" aria-hidden="true"></canvas>
       <nav aria-label="主菜单">
@@ -545,14 +541,5 @@ body.compact #cover button { height: min(calc(var(--vw) * .078), calc((var(--vh)
 <script src="portraits.js"></script>
 <script src="guide.js"></script>
 <script src="ekd5.js"></script>
-<dialog id="trainerSearch" aria-label="金手指搜索">
-  <header>
-    <input id="trainerQuery" type="text" placeholder="名称或编号" aria-label="名称或编号" autocomplete="off" maxlength="48" autofocus>
-    <button id="trainerClear" type="button">清空</button>
-    <button id="trainerClose" type="button">返回</button>
-  </header>
-  <div id="trainerCount" role="status"></div>
-  <div id="trainerResults" role="listbox" aria-label="搜索结果"></div>
-</dialog>
 </body>
 </html>

@@ -276,13 +276,11 @@ pub extern "C" fn set_merit_mode_pref(on: i32) {
     with(|app| app.engine.merit_default = on != 0)
 }
 
-/// 0 隐藏，1 确认，2 编辑，3 搜索。
+/// 0 隐藏，2 已打开。
 #[no_mangle]
 pub extern "C" fn trainer_state() -> i32 {
     with(|app| match app.engine.trainer_ui.as_ref() {
         None => 0,
-        Some(ui) if ui.confirm => 1,
-        Some(ui) if ui.searching => 3,
         Some(_) => 2,
     })
 }
@@ -293,36 +291,34 @@ pub extern "C" fn trainer_page() -> i32 {
 }
 
 #[no_mangle]
-pub extern "C" fn trainer_search_open() {
-    with(|app| {
-        if let Some(ui) = app.engine.trainer_ui.as_mut().filter(|ui| !ui.confirm) {
-            ui.searching = true;
-        }
-    });
+pub extern "C" fn trainer_input_kind() -> i32 {
+    with(|app| app.engine.trainer_input().map_or(0, |(level, _)| if level { 2 } else { 1 }))
 }
 
-/// # Safety
-/// ptr 和 len 指向有效的 UTF-8 查询词。
 #[no_mangle]
-pub unsafe extern "C" fn trainer_search(ptr: *const u8, len: usize) -> *const u8 {
-    let query = str_at(ptr, len);
+pub extern "C" fn trainer_input_value() -> *const u8 {
     with(|app| {
-        let rows = app.engine.trainer_search(&query);
-        app.out = rows.iter().map(|(id, name)| format!("[{id},{}]", jstr(name)))
-            .collect::<Vec<_>>().join(",").into_bytes();
+        app.out = app.engine.trainer_input().map_or_else(Vec::new, |(_, value)| value.as_bytes().to_vec());
         app.out.as_ptr()
     })
 }
 
+/// # Safety
+/// ptr 和 len 指向有效的 UTF-8 输入。
 #[no_mangle]
-pub extern "C" fn trainer_search_finish(id: i32) {
-    with(|app| app.engine.trainer_search_finish(usize::try_from(id).ok()));
+pub unsafe extern "C" fn trainer_set_input(ptr: *const u8, len: usize) {
+    let value = str_at(ptr, len);
+    with(|app| app.engine.trainer_set_input(value));
 }
 
-/// 金手指入口偏好（默认关；仅用于在未修改存档中开放本阵入口，已修改存档始终自动可用）
 #[no_mangle]
-pub extern "C" fn set_trainer_pref(on: i32) {
-    with(|app| app.engine.trainer_pref = on != 0)
+pub extern "C" fn can_open_trainer() -> i32 {
+    with(|app| app.engine.can_open_trainer() as i32)
+}
+
+#[no_mangle]
+pub extern "C" fn open_trainer() -> i32 {
+    with(|app| app.engine.open_trainer() as i32)
 }
 
 /// 中途保存：将 JSON 写入 out（无法保存则长度为 0）
@@ -362,7 +358,6 @@ pub extern "C" fn reset_engine() {
         next.movies = old.movies;
         next.terrain_pct_on = old.terrain_pct_on;
         next.merit_default = old.merit_default;
-        next.trainer_pref = old.trainer_pref;
         next.turn_autosave = old.turn_autosave;
         app.engine = next;
         app.out.clear();

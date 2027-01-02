@@ -217,83 +217,65 @@
   function withStr(s, f) { const b = enc.encode(s); const p = putBytes(b); const r = f(p, b.length); w.dealloc(p, b.length); return r; }
   function readOut(ptr) { const n = w.out_len(); return n ? dec.decode(mem().slice(ptr, ptr + n)) : ""; }
 
-  const trainerDialog = document.getElementById("trainerSearch");
   const trainerQuery = document.getElementById("trainerQuery");
-  const trainerResults = document.getElementById("trainerResults");
-  const trainerCount = document.getElementById("trainerCount");
-  let composing = false, activeResult = -1;
-  function selectResult(index) {
-    const rows = trainerResults.children;
-    if (!rows.length) return;
-    rows[activeResult]?.setAttribute("aria-selected", "false");
-    activeResult = Math.max(0, Math.min(index, rows.length - 1));
-    const row = rows[activeResult];
-    row.setAttribute("aria-selected", "true");
-    trainerQuery.setAttribute("aria-activedescendant", row.id);
-    row.scrollIntoView({ block: "nearest" });
-  }
-  function filterTrainerResults() {
-    const query = trainerQuery.value.replace(/[０-９]/g, c => String(c.charCodeAt(0) - 0xff10));
-    const rows = JSON.parse("[" + withStr(query, (p, n) => readOut(w.trainer_search(p, n))) + "]");
-    trainerCount.textContent = rows.length ? rows.length + " 项 · 选择条目后返回列表" : "没有匹配项，请换个名称或编号";
-    trainerResults.replaceChildren();
-    trainerQuery.removeAttribute("aria-activedescendant");
-    activeResult = -1;
-    for (const [id, name] of rows) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.id = "trainerResult-" + id;
-      row.setAttribute("role", "option");
-      row.tabIndex = -1;
-      row.textContent = id + "  " + name;
-      row.onclick = () => finishTrainerSearch(id);
-      trainerResults.append(row);
+  const trainerLevel = document.getElementById("trainerLevel");
+  let trainerField = null, trainerPage = -1, composing = false;
+  function syncTrainerField() {
+    const kind = w.trainer_input_kind?.();
+    const field = kind === 1 ? trainerQuery : kind === 2 ? trainerLevel : null;
+    const page = field ? w.trainer_page() : -1;
+    if (trainerField !== field || trainerPage !== page) {
+      trainerPage = page;
+      if (trainerField) trainerField.hidden = true;
+      composing = false;
+      trainerField = field;
+      if (field) {
+        field.hidden = false;
+        field.value = readOut(w.trainer_input_value());
+        if (field === trainerLevel) {
+          field.focus({ preventScroll: true });
+          field.select();
+        }
+      }
     }
-    selectResult(0);
+    if (!field) return;
+    const scale = parseFloat(canvas.style.width) / frameW;
+    const [x, y, width] = field === trainerQuery ? [466, page < 2 ? 72 : 42, 122] : [320, 210, 156];
+    field.style.left = x * scale + "px";
+    field.style.top = (y - band) * scale + "px";
+    field.style.width = width * scale + "px";
+    field.style.height = 28 * scale + "px";
+    field.style.fontSize = 16 * scale + "px";
   }
-  function finishTrainerSearch(id = -1) {
-    w.trainer_search_finish(id);
-    trainerDialog.close();
-    trainerQuery.value = "";
-    trainerResults.replaceChildren();
-    releaseInputs();
-    canvas.focus({ preventScroll: true });
+  for (const field of [trainerQuery, trainerLevel]) {
+    const update = () => {
+      if (field !== trainerField || composing) return;
+      const value = field.value.replace(/[０-９]/g, c => String(c.charCodeAt(0) - 0xff10));
+      withStr(value, (p, n) => w.trainer_set_input(p, n));
+    };
+    field.addEventListener("compositionstart", () => { composing = true; });
+    field.addEventListener("compositionend", () => { composing = false; update(); });
+    field.oninput = e => { if (!e.isComposing) update(); };
+    field.onkeydown = e => {
+      e.stopPropagation();
+      if (composing || e.isComposing || e.keyCode === 229 || trainerBackupBusy) return;
+      if (e.key === "Escape" || e.key === "Enter" || e.key === "Tab" ||
+          (field === trainerQuery && ["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(e.key))) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (field === trainerQuery && (e.key === "Escape" || e.key === "Enter")) {
+          canvas.focus({ preventScroll: true });
+          return;
+        }
+        const action = ACTION_MAP[actionOfCode(e.code)];
+        if (action?.bit) {
+          keyPulse |= action.bit;
+          keyPulseTicks = 2;
+        }
+      }
+    };
+    field.onkeyup = e => e.stopPropagation();
   }
-  function showTrainerSearch() {
-    releaseInputs();
-    panX = panY = panRawY = wheelSteps = wheelAcc = 0;
-    composing = false;
-    trainerQuery.value = "";
-    trainerDialog.showModal();
-    filterTrainerResults();
-    trainerQuery.focus({ preventScroll: true });
-  }
-  trainerQuery.addEventListener("compositionstart", () => { composing = true; });
-  trainerQuery.addEventListener("compositionend", () => { composing = false; filterTrainerResults(); });
-  trainerQuery.oninput = e => { if (!composing && !e.isComposing) filterTrainerResults(); };
-  trainerQuery.onkeydown = e => {
-    if (composing || e.isComposing || e.keyCode === 229) return;
-    const offset = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10 }[e.key];
-    if (offset) {
-      e.preventDefault();
-      selectResult(activeResult + offset);
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      trainerResults.children[activeResult]?.click();
-    }
-  };
-  trainerDialog.oncancel = e => {
-    e.preventDefault();
-    if (!composing) finishTrainerSearch();
-  };
-  document.getElementById("trainerClear").onclick = () => {
-    trainerQuery.value = "";
-    filterTrainerResults();
-    trainerQuery.focus();
-  };
-  document.getElementById("trainerClose").onclick = () => finishTrainerSearch();
-  trainerDialog.addEventListener("keydown", e => e.stopPropagation());
-  trainerDialog.addEventListener("keyup", e => e.stopPropagation());
 
 // 右侧栏按钮可用状态：不可用时置灰禁用，避免按了才提示不能保存/无反应
   const barSave = document.getElementById("save"), barMenu = document.getElementById("menu");
@@ -408,9 +390,6 @@
   // 功勋模式：默认关；只决定之后新开局的默认状态，存档自身保存模式
   let meritMode = false;
   try { meritMode = store.get("ekd5-merit-mode") === "1"; } catch (_) {}
-  // 金手指入口偏好：默认关；仅用于未修改存档开放本阵入口，已修改存档始终自动可用
-  let trainerPref = false;
-  try { trainerPref = store.get("ekd5-trainer") === "1"; } catch (_) {}
   const AUTO_SLOT_FIRST = 700, AUTO_SLOT_LAST = 999, AUTO_SLOT_COUNT = 300;
   try {
     bgmOn = store.get("ekd5-bgm") !== "0"; sfxOn = store.get("ekd5-sfx") !== "0";
@@ -612,14 +591,13 @@
       if (act === "confirm" || act === "cancel") { e.preventDefault(); unlockAudio(); endMovie(); }
       return;
     }
-    if (trainerDialog.open || trainerBackupBusy) return;
+    if (trainerBackupBusy) return;
     if (modalOpen()) { handleModalKey(e); return; }
-    if (w.trainer_state?.() === 2 && (e.key === "/" || ((e.ctrlKey || e.metaKey) && code === "KeyF"))) {
+    if (w.trainer_state?.() && (e.isComposing || e.keyCode === 229 || e.repeat)) return;
+    if (trainerField && (e.key === "/" || ((e.ctrlKey || e.metaKey) && code === "KeyF"))) {
       e.preventDefault();
-      if (!e.repeat) {
-        w.trainer_search_open();
-        showTrainerSearch();
-      }
+      trainerField.focus({ preventScroll: true });
+      trainerField.select();
       return;
     }
     if (!cover.hidden) { handleCoverKey(e); return; }
@@ -729,6 +707,8 @@
   addEventListener("click", tryAutoFull, { capture: true });
   canvas.addEventListener("pointerdown", (e) => {
     if (!e.isPrimary) return;
+    if (w.trainer_state?.() && (tapPending || trainerBackupBusy)) return;
+    if (trainerField === document.activeElement) canvas.focus({ preventScroll: true });
     e.preventDefault(); unlockAudio(); started = true;
     mouse = toGame(e);
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
@@ -745,12 +725,21 @@
       downCX = e.clientX; downCY = e.clientY;
       ptrDown = KEY.DRAG; click = 1;
       longAt = mouse;
-      longT = setTimeout(() => { longT = null; if (ptrDown && pointerActive) { alt = 1; pointerLong = true; } }, 450);
+      if (!w.trainer_state?.()) longT = setTimeout(() => { longT = null; if (ptrDown && pointerActive) { alt = 1; pointerLong = true; } }, 450);
     }
   });
   const ptrUp = (e) => {
     if (!e.isPrimary) return;
     mouse = toGame(e);
+    if (pointerActive && pointerMoved && e.pointerType !== "mouse" && w.trainer_state?.() === 2 && trainerField === trainerQuery) {
+      const dy = e.clientY - downCY;
+      const dx = e.clientX - downCX;
+      const distance = document.body.classList.contains("rotcw") ? -dx : document.body.classList.contains("rotccw") ? dx : dy;
+      if (Math.abs(distance) > 24) {
+        const scale = parseFloat(canvas.style.height) / frameH;
+        wheelSteps = Math.max(-10, Math.min(10, -Math.round(distance / (27 * scale))));
+      }
+    }
     if (document.elementFromPoint(e.clientX, e.clientY) !== canvas) {
       click = 0;
       if (pointerActive) cancelPending = true;
@@ -778,7 +767,7 @@
 // 整页禁用浏览器/WebView 原生右键菜单：苹果桌面端 WKWebView 右键按钮等非画布区域会弹出 Reload，误点会刷新页面丢掉当前进度；游戏内右键（取消·查看信息·结束回合）仍由画布指针事件处理
   addEventListener("contextmenu", (e) => e.preventDefault());
 // 原生游戏手感：禁止选中文字、拖拽元素/文件、中键自动滚动、Ctrl/捏合缩放页面、iOS 长按菜单
-  addEventListener("selectstart", (e) => { if (e.target !== trainerQuery) e.preventDefault(); });
+  addEventListener("selectstart", (e) => { if (e.target !== trainerField) e.preventDefault(); });
   addEventListener("dragstart", (e) => e.preventDefault());
   addEventListener("dragover", (e) => e.preventDefault());
   addEventListener("drop", (e) => e.preventDefault());
@@ -786,7 +775,7 @@
   addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
 // 屏蔽浏览器级快捷键（刷新·查找·打印·保存·查看源码·选择全部·缩放·F5/F7 等），改键设置与输入框除外
   addEventListener("keydown", (e) => {
-    if (keyCapture || trainerDialog.open) return;
+    if (keyCapture) return;
     const t = e.target;
     if (t && t.closest && t.closest("input, textarea, select, [contenteditable]")) return;
     const mod = e.ctrlKey || e.metaKey || e.altKey;
@@ -970,7 +959,7 @@
   ];
   const settingGroupHelp = {
     sound: "开启“与其他应用混音”后，会与 YouTube 等其他应用的声音同时播放。\niPhone 开启混音时，若打开静音开关，游戏声音也会静音。",
-    play: "“按住快进”按钮：点击切换战斗速度，按住可快进对话（F 键切换速度，R 键按住快进）。自动推进对话只影响对话与字幕等待。\n每回合自动存档默认开启：每次轮到曹操军时自动保存一个存档（最多300个，从999号槽往回存，存满后覆盖最早的自动存档，不会覆盖手动存档）。\n功勋模式不是原版能力，是本项目新增的可选养成方式，只对之后开始的新游戏生效，旧存档不受影响；开启后战斗胜利获得共享功勋，可在本阵“功勋分配”中手动提升武将能力。\n金手指仅用于修改存档，未修改时不生效：偏好开启只会在未修改存档的本阵显示入口；一旦做过修改，该存档自动变为已修改（开）并始终保留入口。",
+    play: "“按住快进”按钮：点击切换战斗速度，按住可快进对话（F 键切换速度，R 键按住快进）。自动推进对话只影响对话与字幕等待。\n每回合自动存档默认开启：每次轮到曹操军时自动保存一个存档（最多300个，从999号槽往回存，存满后覆盖最早的自动存档，不会覆盖手动存档）。\n功勋模式不是原版能力，是本项目新增的可选养成方式，只对之后开始的新游戏生效，旧存档不受影响；开启后战斗胜利获得共享功勋，可在本阵“功勋分配”中手动提升武将能力。\n金手指只能在本阵修改存档。每次打开都要确认警告，首次实际修改前会自动备份，修改后存档锁定为已修改。",
     display: "“铺满”会把 4:3 画面拉伸填满屏幕；切换屏幕方向会立即重新布局。",
   };
   const devBuild = () => BUILD_VER === "dev" || new URLSearchParams(location.search).has("dev");
@@ -1005,15 +994,8 @@
         try { w.set_merit_mode_pref(meritMode ? 1 : 0); } catch (_) {}
         if (turnedOn) setTimeout(showMeritOnboarding, 0);
       } },
-    { id: "trainerPref", group: "play", label: "金手指入口（仅修改存档，未修改不生效）", kind: "segments", key: "ekd5-trainer",
-      options: [["1", "开"], ["0", "关"]], get: () => (trainerPref ? "1" : "0"),
-      set: (v) => {
-        const on = v === "1";
-        const turnedOn = on && !trainerPref;
-        trainerPref = on;
-        try { w.set_trainer_pref(trainerPref ? 1 : 0); } catch (_) {}
-        if (turnedOn) setTimeout(showTrainerOnboarding, 0);
-      } },
+    { id: "trainer", group: "play", label: "金手指（仅修改存档）", kind: "action", actionText: "打开",
+      run: openTrainer },
     { id: "speedReset", group: "play", kind: "action", label: () => `当前速度：×${speed}`, actionText: "重置为 ×1",
       disabled: () => speed === 1,
       run: () => { speed = 1; autoNext = 0; autoWaiting = false; showSpeed(); try { store.set("ekd5-speed", "1"); } catch (_) {} refreshSettingsValues(); } },
@@ -1475,7 +1457,7 @@
   let slotMode = "save", slotPage = 0, lastFocus = null;
   let keysPrevFocus = null, confirmResolve = null, confirmPrevFocus = null;
   function installShown() { return installOpen || !!(window.ekd5Install && window.ekd5Install.isOpen); }
-  function modalOpen() { return trainerDialog.open || confirmOpen || keysOpen || syncOpen || ioOpen || slotsOpen || sndOpen || exitOpen || installShown() || guideOpen; }
+  function modalOpen() { return confirmOpen || keysOpen || syncOpen || ioOpen || slotsOpen || sndOpen || exitOpen || installShown() || guideOpen; }
   function refreshPause() { paused = modalOpen(); }
   function topModal() {
     if (guideOpen) return window.Ekd5Guide && window.Ekd5Guide.element ? window.Ekd5Guide.element() : null;
@@ -1635,12 +1617,22 @@
   const guideBackHandler = window.__ekd5HandleBack;
   window.__ekd5HandleBack = function () {
     try { if (guideBackHandler && guideBackHandler()) return true; } catch (_) {}
-    if (trainerDialog.open) { finishTrainerSearch(); return true; }
     if (confirmOpen || keysOpen || installShown() || ioOpen || syncOpen || slotsOpen || exitOpen || sndOpen) {
       closeTopModal();
       return true;
     }
     if (movie.classList.contains("on") || moviePending) { endMovie(); return true; }
+    if (w.trainer_state?.() || canCancelNow()) {
+      if (trainerBackupBusy) return true;
+      if (trainerField === trainerQuery && document.activeElement === trainerQuery) {
+        canvas.focus({ preventScroll: true });
+      } else {
+        releaseInputs();
+        keyPulse = KEY.CANCEL;
+        keyPulseTicks = 1;
+      }
+      return true;
+    }
     return false;
   };
   // ---------- 游戏内确认框（替代系统 confirm）与快捷键设置子页 ----------
@@ -1652,11 +1644,12 @@
       confirmPrevFocus = document.activeElement;
       confirmText.textContent = text;
       confirmOk.textContent = opts.okText || "确定";
+      confirmCancel.hidden = !!opts.notice;
       confirmCancel.textContent = opts.cancelText || "取消";
       confirmOpen = true;
       confirmOverlay.style.display = "flex";
       releaseInputs(); refreshPause();
-      const def = opts.defaultCancel === false ? confirmOk : confirmCancel;
+      const def = opts.notice || opts.defaultCancel === false ? confirmOk : confirmCancel;
       setTimeout(() => { try { def.focus({ preventScroll: true }); markModalActive(def); } catch (_) {} }, 0);
     });
   }
@@ -1693,16 +1686,28 @@
       "规则：1 个内部能力点 = 面板 +2，基础值最高 50（面板 100），越加越贵。",
     ].join("\n"), { okText: "查看攻略", cancelText: "知道了" }).then((ok) => { if (ok) openGuideTab("growth", "merit"); });
   }
-  function showTrainerOnboarding() {
-    askConfirm([
-      "金手指入口已开启（只负责在本阵显示入口，未修改时存档仍按原版运行）",
-      "",
-      "入口在哪：进入本阵（战斗之间的营地/作战会议）后，按 Esc（手机点右侧「菜单」按钮）打开本阵菜单，菜单里会出现「金手指」。",
-      "怎么打开：点「金手指」→ 首次会弹出确认警告（默认停在「取消」）→ 要用就选「确认打开」。",
-      "能改什么：武将五维/等级/兵种/HP/MP、道具/宝物与金钱、兵种成长与移动、地形效果与消耗、把原本不能加入的人物加入队伍。",
-      "改了会怎样：关闭窗口后，重新出击进入下一场战斗生效。首次实际修改前会自动备份当前存档；修改后金手指锁定为开，存档变为新版格式（旧版本游戏不能读）。",
-      "没修改就关闭：窗口显示「已打开（未修改）」时退出，什么都不改。",
-    ].join("\n"), { okText: "查看攻略", cancelText: "知道了" }).then((ok) => { if (ok) openGuideTab("trainer"); });
+  async function openTrainer() {
+    const notice = "金手指只能在本阵（战斗之间的重新整备）修改存档，请回到本阵再试。";
+    if (!w.can_open_trainer()) {
+      await askConfirm(notice, { notice: true });
+      return;
+    }
+    const confirmed = await askConfirm([
+      "使用金手指会严重影响游戏体验。",
+      "首次实际修改前会自动备份当前存档。修改后存档将永久锁定为已修改，旧版本游戏无法读取。",
+      "未修改就关闭窗口，存档保持原状。",
+      "确认打开金手指吗？",
+    ].join("\n"), { okText: "确认打开" });
+    if (!confirmed || !sndOpen) return;
+    openSnd(false);
+    if (!w.open_trainer()) {
+      openSnd(true);
+      await askConfirm(notice, { notice: true });
+      return;
+    }
+    canvas.focus({ preventScroll: true });
+    updateBarState();
+    syncTrainerField();
   }
   function renderKeys() {
     keysBody.replaceChildren();
@@ -1863,7 +1868,6 @@
     try { w.set_turn_autosave(!isTestMode && turnAutoSave ? 1 : 0); } catch (_) {}
     try { w.set_terrain_pct(terrainPct ? 1 : 0); } catch (_) {}
     try { w.set_merit_mode_pref(meritMode ? 1 : 0); } catch (_) {}
-    try { w.set_trainer_pref(trainerPref ? 1 : 0); } catch (_) {}
     try { requestViewport(); } catch (_) {}
     try { const c = store.get("ekd5-common"); if (c) withStr(c, (p, n) => w.set_common(p, n)); } catch (_) {}
     try { const a = ls.get("ekd5-save"); if (a && a[0] === "{") withStr(a, (p, n) => w.set_regroup(p, n)); } catch (_) {}
@@ -2687,7 +2691,6 @@
   try { w.set_turn_autosave(!isTestMode && turnAutoSave ? 1 : 0); } catch (_) {}
   try { w.set_terrain_pct(terrainPct ? 1 : 0); } catch (_) {}
   try { w.set_merit_mode_pref(meritMode ? 1 : 0); } catch (_) {}
-  try { w.set_trainer_pref(trainerPref ? 1 : 0); } catch (_) {}
   let testAutoTitle = false, testSkipIntro = false, testPulse = 0;
   if (isTestMode) {
     const testMap = parseInt(urlParams.get("map") || "0", 10) || 0;
@@ -2856,7 +2859,7 @@
     let wheelBit = 0;
     if (wheelSteps !== 0) {
       if (!wheelGap) {
-        const paging = w.trainer_state?.() === 2 && w.trainer_page() !== 1;
+        const paging = w.trainer_state?.() === 2 && w.trainer_page() >= 2;
         wheelBit = wheelSteps > 0 ? (paging ? KEY.PAGEDOWN : KEY.DOWN) : (paging ? KEY.PAGEUP : KEY.UP);
         wheelSteps += wheelSteps > 0 ? -1 : 1;
         wheelGap = true;
@@ -2865,7 +2868,7 @@
     const pointerFlags = (tapPending ? 4 : 0) | (cancelPending ? 8 : 0);
     w.tick(held | pulseBits | ptrDown | auto | wheelBit, m[0], m[1], mouse ? (hover ? 2 : 1) : 0, click | (alt ? 2 : 0) | pointerFlags);
     click = 0; alt = 0; tapPending = false; cancelPending = false;
-    if (w.trainer_state?.() === 3) showTrainerSearch();
+    syncTrainerField();
     if (clearMouseAfterTick) { mouse = null; hover = 0; clearMouseAfterTick = false; }
     updateFame(w.fame());
     const req = readOut(w.take_requests());
@@ -2962,7 +2965,7 @@
     if (cover.hidden && started && !document.hidden && !paused && !modalOpen() && !trainerBackupBusy && !portraitWait) {
       if (!redrawOnly) {
         acc += Math.min(250, now - last);
-        while (acc >= TICK_MS / speed && !trainerDialog.open && !trainerBackupBusy) { step(); acc -= TICK_MS / speed; }
+        while (acc >= TICK_MS / speed && !trainerBackupBusy) { step(); acc -= TICK_MS / speed; }
         if (w.set_ui_time) w.set_ui_time(now);
       }
       redrawOnly = false;

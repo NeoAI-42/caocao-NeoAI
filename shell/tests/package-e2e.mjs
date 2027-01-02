@@ -447,7 +447,7 @@ async function main() {
     need(meritGuide, '攻略功勋子页缺少新手速览或非原版说明');
     const trainerTab = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.querySelector('#tabs button[data-tab="trainer"]'); if (!b) return false; b.click(); return true; });
     need(trainerTab, '攻略浮层找不到金手指页签');
-    const trainerGuide = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const v = sh && sh.getElementById('view'); return !!(v && v.textContent.includes('入口在哪') && v.textContent.includes('能改什么') && v.textContent.includes('怎么打开')); }), 5000);
+    const trainerGuide = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const v = sh && sh.getElementById('view'); return !!(v && v.textContent.includes('设置') && v.textContent.includes('确认打开') && v.textContent.includes('能改什么') && v.textContent.includes('怎么打开')); }), 5000);
     need(trainerGuide, '攻略金手指页缺少入口或用法说明');
     const closed = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.getElementById('gClose'); if (!b) return false; b.click(); return true; });
     need(closed, '找不到攻略浮层关闭按钮');
@@ -641,7 +641,7 @@ async function main() {
     need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none'), 2000), '设置面板没有打开');
     const groups = {
       sound: ['sndBgm', 'sndSfx', 'sndVol', 'sndMix'],
-      play: ['autoDialog', 'turnAutoSave', 'meritMode', 'trainerPref', 'speedReset'],
+      play: ['autoDialog', 'turnAutoSave', 'meritMode', 'trainer', 'speedReset'],
       display: ['orient', 'fontBtn', 'hdBtn', 'terrainPct'],
       more: ['syncBtn', 'installBtn'],
     };
@@ -684,13 +684,14 @@ async function main() {
     await domClick('#confirmCancel');
     need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display === 'none'), 2000), '功勋模式说明弹窗未关闭');
     await toggle('play', 'meritMode', '0', 'ekd5-merit-mode');
-    await toggle('play', 'trainerPref', '1', 'ekd5-trainer');
-    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display !== 'none'), 2000), '开启金手指入口未弹出说明');
-    const trainerPopup = await ev(() => document.getElementById('confirmText').textContent);
-    need(trainerPopup.includes('入口在哪') && trainerPopup.includes('本阵') && (await ev(() => document.getElementById('confirmOk').textContent)) === '查看攻略', '金手指入口说明弹窗缺少入口或攻略入口');
-    await domClick('#confirmCancel');
-    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display === 'none'), 2000), '金手指入口说明弹窗未关闭');
-    await toggle('play', 'trainerPref', '0', 'ekd5-trainer');
+    await domClick('#sndTab-play');
+    await domClick('[data-setting="trainer"] button');
+    need(await waitFor(() => ev(() => document.getElementById('confirmText').textContent.includes('只能在本阵')
+      && document.getElementById('confirmOk') === document.activeElement)), '非本阵缺少金手指提示');
+    need(await ev(() => window.__ekd5HandleBack()), '返回键未处理提示');
+    need(await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none'
+      && getComputedStyle(document.getElementById('confirmOverlay')).display === 'none'
+      && document.getElementById('trainerQuery').hidden), '非本阵提示关闭后应保留设置');
     const stages = await ev(() => [1, 2, 3, 4, 5].map((v) => window.EKD5SaveIO.parseMeta(v + ';64;;;').stage));
     need(stages.every((s) => s === 64), '阶段存档 v1–v5 元数据识别失败: ' + JSON.stringify(stages));
     const trainerMeta = await ev(() => {
@@ -1043,130 +1044,101 @@ async function main() {
     const overlayOpen = () => ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none');
     const overlayClosed = () => ev(() => getComputedStyle(document.getElementById('sndOverlay')).display === 'none');
     await ev(() => { try { window.EKD5_HOST.store.del('ekd5-trainer-backup'); window.EKD5_HOST.store.del('ekd5-trainer-backup-time'); } catch (_) {} });
-    await domClick('#bar #snd');
-    need(await waitFor(overlayOpen, 2000), '设置面板没有打开');
-    await ev(() => document.getElementById('sndTab-play').click());
-    const prefOn = await ev(() => { const b = document.querySelector('[data-setting="trainerPref"] button[data-value="1"]'); if (!b) return false; b.click(); return true; });
-    need(prefOn, '找不到金手指入口设置');
-    need((await ev(() => window.EKD5_HOST.store.get('ekd5-trainer'))) === '1', '金手指入口偏好未保存');
-    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display !== 'none'), 2000), '开启金手指入口未弹出说明');
-    need(await ev(() => { const t = document.getElementById('confirmText').textContent; return t.includes('入口在哪') && t.includes('本阵') && document.getElementById('confirmOk').textContent === '查看攻略'; }), '金手指入口说明弹窗缺少入口或攻略入口');
-    await domClick('#confirmCancel');
-    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display === 'none'), 2000), '金手指入口说明弹窗未关闭');
-    await domClick('#sndClose');
-    need(await waitFor(overlayClosed, 2000), '设置面板未关闭');
-
-    const openMenuAndClickTrainer = async () => {
-      await domClick('#menu');
-      need(await waitFor(menuShown, 3000), '本阵菜单未显示');
-      await sleep(300);
-      const sigBefore = await sig();
-      // 菜单箱 x=210、y=120、行高 28：第 11 行（索引 10）金手指的中心约 (320, 446)
-      await clickCanvas(320 / 640, 446 / 480);
-      await sleep(450);
-      return sigBefore;
+    const back = async () => need(await ev(() => window.__ekd5HandleBack()), '返回键未处理当前界面');
+    const warningShown = () => ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display !== 'none'
+      && document.getElementById('confirmText').textContent.includes('严重影响')
+      && document.getElementById('confirmCancel') === document.activeElement);
+    const openTrainer = async (confirm = true) => {
+      if (!await overlayOpen()) await domClick('#bar #snd');
+      await domClick('#sndTab-play');
+      await domClick('[data-setting="trainer"] button');
+      need(await waitFor(warningShown), '缺少金手指警告或默认取消焦点');
+      if (!confirm) return;
+      await domClick('#confirmOk');
+      need(await waitFor(async () => await overlayClosed() && await ev(() =>
+        getComputedStyle(document.getElementById('confirmOverlay')).display === 'none'
+        && !document.getElementById('trainerQuery').hidden
+        && ['save','load','menu'].every(id => document.getElementById(id).disabled))), '确认后应直接进入金手指人物页');
+      await sleep(250);
     };
-    // 读档会重建渲染器，逐像素签名受字体和缩放影响。检查警告窗标题条及取消按钮焦点。
-    const warningShown = () => ev(() => {
-      const canvas = document.getElementById('screen');
-      const ctx = canvas.getContext('2d');
-      const navy = (x, y) => {
-        const [r, g, b] = ctx.getImageData(Math.round(canvas.width * x / 640), Math.round(canvas.height * y / 480), 1, 1).data;
-        return b > 70 && b > r + 45 && b > g + 45;
-      };
-      return navy(250, 62) && navy(555, 62) && [431, 432, 433, 434, 435].some(x => navy(x, 410));
-    });
-    const menuSig = await openMenuAndClickTrainer();
-    need(await ev(() => ['save','load','menu'].every(id => document.getElementById(id).disabled)), '确认期间未禁用存读档或菜单');
-    const confirmSig = await sig();
-    need(await warningShown(), '确认标题条或默认取消焦点缺失');
-    need(await menuShown() && diff(campSig, confirmSig) > 2.0, '点击金手指后直接返回本阵，未显示警告');
-    need(diff(menuSig, confirmSig) > 2.0, '打开金手指前未出现确认弹窗');
+    await domClick('#menu');
+    need(await waitFor(menuShown), '本阵菜单未显示');
+    await clickCanvas(320 / 640, 446 / 480);
+    await sleep(150);
+    need(await waitFor(async () => diff(campSig, await sig()) <= 3), '旧金手指位置应在菜单外');
+    for (const [y, name] of [[390, '漏掉的宝物'], [418, '出击']]) {
+      await domClick('#menu');
+      need(await waitFor(menuShown), '本阵菜单未显示');
+      const menu = await sig();
+      await clickCanvas(320 / 640, y / 480);
+      need(await waitFor(async () => diff(menu, await sig()) > 2), name + '菜单项未响应');
+      await back();
+      need(await waitFor(async () => diff(campSig, await sig()) <= 3), name + '返回本阵失败');
+    }
+    await openTrainer(false);
     await shot('10-trainer-confirm');
-    // 取消：回到本阵，不打开金手指
-    await clickCanvas(500 / 640, 410 / 480);
-    await sleep(400);
-    need(await waitFor(async () => diff(campSig, await sig()) <= 3, 3000), '取消确认后未回到本阵');
-
-    // 重新打开并确认
-    await openMenuAndClickTrainer();
-    await clickCanvas(356 / 640, 410 / 480);
-    await sleep(550);
-    const trainerSig = await sig();
-    need(diff(confirmSig, trainerSig) > 2.0, '确认后金手指窗口未打开');
+    await domClick('#confirmCancel');
+    need(await overlayOpen() && !await warningShown() && await ev(() => document.getElementById('trainerQuery').hidden), '取消后应保留设置');
+    await openTrainer(false);
+    await back();
+    need(await overlayOpen() && !await warningShown(), '返回键未取消警告');
+    await back();
+    need(await overlayClosed(), '返回键未关闭设置');
+    await openTrainer();
     need(!(await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup'))), '尚未修改时不应生成备份');
     await shot('10-trainer-officer');
     const query = page.locator('#trainerQuery');
-    const results = page.locator('#trainerResults button');
+    const level = page.locator('#trainerLevel');
+    const tap = async (x, y) => {
+      await clickCanvas(x / 640, y / 480);
+      await sleep(120);
+    };
     const search = async () => {
-      await clickCanvas(566 / 640, 56 / 480);
+      await page.keyboard.press('/');
       need(await waitFor(() => query.evaluate(el => el === document.activeElement)), '搜索框未获得焦点');
     };
+    need(await query.isVisible() && !await page.locator('#trainerSearch').count(), '搜索框未嵌入画布');
     await search();
-    await page.keyboard.insertText('曹操');
-    need(await waitFor(() => page.locator('#trainerResult-0').isVisible()), '中文搜索未找到曹操');
-    await shot('10-trainer-search');
-    await query.selectText();
-    await page.keyboard.type('sql');
-    need(await query.inputValue() === 'sql' && !await slotVisible(), '搜索快捷键穿透到游戏');
-    await page.keyboard.press('Tab');
-    need(await page.locator('#trainerClear').evaluate(el => document.activeElement === el), 'Tab 未在搜索框内切换焦点');
-    await page.keyboard.press('Shift+Tab');
-    await page.keyboard.press('Escape');
-    need(await waitFor(async () => !await query.isVisible()), 'Esc 未退出搜索');
-    need(await waitFor(async () => diff(trainerSig, await sig()) <= 3), '退出搜索未回到武将页');
-    await page.keyboard.press('Escape');
-    need(await waitFor(async () => diff(campSig, await sig()) <= 3), '未修改关闭后未回到本阵');
-    await openMenuAndClickTrainer();
-    await page.keyboard.press('ArrowLeft');
+    await query.fill('曹操');
     await sleep(150);
+    const absent = await sig();
+    await tap(168, 86);
+    need(diff(absent, await sig()) > 0.5, '全部筛选没有显示在队的曹操');
+    await tap(82, 86);
+    await query.fill('曹');
+    await query.evaluate(el => el.dispatchEvent(new CompositionEvent('compositionstart')));
     await page.keyboard.press('Enter');
-    need(await waitFor(async () => diff(trainerSig, await sig()) <= 3), '未修改重新打开未显示确认');
-
-    let prev = trainerSig;
+    await sleep(150);
+    need(await query.evaluate(el => el === document.activeElement), '拼音选字回车触发操作');
+    await query.evaluate(el => el.dispatchEvent(new CompositionEvent('compositionend')));
+    await page.keyboard.press('Escape');
+    need(await query.isVisible() && await query.inputValue() === '曹', '退出输入丢失筛选');
+    await shot('10-trainer-search');
+    await tap(550, 116);
+    need(!await query.isVisible(), '加入未打开确认');
+    await page.keyboard.press('Enter');
+    need(await waitFor(() => query.isVisible()), '默认取消未生效');
+    await tap(550, 116);
+    need(!await query.isVisible(), '加入确认未再次打开');
+    await back();
+    need(await waitFor(() => query.isVisible()), '返回键未取消加入确认');
+    need(!await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup')), '取消加入触发修改');
+    await back();
+    need(await waitFor(async () => !await query.isVisible() && diff(campSig, await sig()) <= 3), '未修改时返回本阵失败');
+    await openTrainer();
     for (let i = 1; i <= 4; i++) {
-      await clickCanvas((52 + i * 98 + 49) / 640, (44 + 12) / 480);
-      await sleep(220);
-      const now = await sig();
-      need(diff(prev, now) > 0.4, '金手指切页画面未刷新: ' + i);
-      await shot('10-trainer-' + i);
-      prev = now;
-      await search();
-      const total = await results.count();
-      need(total > 0 && await query.inputValue() === '', '切页后搜索状态未清空');
-      await query.fill('不存在的名字');
-      need(await results.count() === 0 && (await page.locator('#trainerCount').innerText()).includes('没有匹配'), '无结果提示缺失');
-      await page.locator('#trainerClear').click();
-      need(await results.count() === total, '清空搜索未恢复完整列表');
-      if (i === 4) {
-        need(total === 512, '加入页人物数量异常');
-        await page.keyboard.press('PageDown');
-        need(await page.locator('#trainerResult-10').getAttribute('aria-selected') === 'true', '搜索翻页未移动十项');
-        await query.fill('１１９');
-        need(await results.count() === 1 && await page.locator('#trainerResult-119').isVisible(), '编号搜索未定位人物119');
-        await query.evaluate(el => el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
-        await page.keyboard.press('Enter');
-        need(await query.isVisible(), '输入法确认键穿透搜索框');
-        await query.evaluate(el => el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })));
-        await page.keyboard.press('Enter');
-        need(await waitFor(async () => !await query.isVisible() && diff(now, await sig()) > 0.4), '搜索结果未定位到人物列表');
-        await shot('10-trainer-join-selected');
-      } else {
-        if (i === 1) {
-          await results.first().hover();
-          await page.mouse.wheel(0, 240);
-          await sleep(200);
-          need(await page.locator('#trainerResults').evaluate(el => el.scrollTop > 0), '道具搜索列表无法滚动');
-        }
-        await page.locator('#trainerClose').click();
+      const before = await sig();
+      await page.keyboard.press('Tab');
+      await sleep(180);
+      need(diff(before, await sig()) > 0.4, '金手指 Tab 切页未刷新');
+      need(await query.isVisible(), '页签搜索框状态异常');
+      if (i === 2 || i === 3) {
+        await query.fill('12');
+        await sleep(120);
+        await page.keyboard.press('Escape');
       }
-      need(!await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup')), '搜索或选择触发修改');
+      await shot('10-trainer-' + i);
     }
-    await page.keyboard.press('Tab');
-    await sleep(220);
-    const tabbed = await sig();
-    need(diff(prev, tabbed) > 0.4, '金手指 Tab 切页未刷新');
-    prev = tabbed;
     // 模拟别的周目已存在的备份。首次修改后应继续能从读取界面恢复它。
     const olderBackup = await ev(() => {
       const store = window.EKD5_HOST.store;
@@ -1176,9 +1148,9 @@ async function main() {
       store.set('ekd5-trainer-backup', raw);
       return raw;
     });
-    // 回到武将页，点一次 +1 做出首次实际修改，应自动生成“打开前备份”
-    await clickCanvas(438 / 640, 421 / 480);
-    await sleep(350);
+    await query.fill('曹');
+    await tap(550, 116);
+    await tap(250, 304);
     need(await waitFor(async () => await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup')) !== olderBackup, 3000), '首次修改未生成打开前备份');
     const backupInfo = await ev(() => {
       const b = window.EKD5_HOST.store.get('ekd5-trainer-backup');
@@ -1187,20 +1159,63 @@ async function main() {
     need(backupInfo.ok && !backupInfo.trainer, '备份不是修改前的原版存档: ' + JSON.stringify(backupInfo));
     await shot('10-trainer-modified');
     const originalBackup = await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup'));
-    await clickCanvas(200 / 640, 56 / 480);
-    await sleep(250);
-    await search();
-    await page.keyboard.insertText('青釭剑');
-    need(await waitFor(() => page.locator('#trainerResult-22').isVisible()), '道具中文搜索失败');
-    const resultRect = await page.locator('#trainerResult-22').boundingBox();
+    need(await query.inputValue() === '曹', '加入后搜索被重置');
+    await page.keyboard.press('Enter');
+    await sleep(150);
+    need(!await query.isVisible(), '连续加入丢失焦点');
+    await tap(250, 304);
+    need(await query.inputValue() === '曹', '连续加入后搜索被重置');
+    await tap(248, 86);
+    await query.fill('0');
+    await tap(550, 116);
+    need(!await query.isVisible(), '在队人物未进入编辑');
+    await tap(438, 421);
+    await tap(270, 453);
+    await tap(370, 453);
+    need(await query.inputValue() === '0', '还原后选中项丢失');
+    await tap(200, 56);
+    const firstItem = () => ev(() => {
+      const canvas = document.getElementById('screen');
+      const scale = canvas.width / 640;
+      const row = canvas.getContext('2d').getImageData(54 * scale, 104 * scale, 450 * scale, 26 * scale);
+      return Array.from(row.data);
+    });
+    const recommended = await firstItem();
+    await query.fill('82');
+    await sleep(150);
+    need(diff(recommended, await firstItem()) === 0, '首件推荐宝物不是玉玺');
+    await query.fill('青釭剑');
+    await sleep(160);
+    const box = await page.locator('#screen').boundingBox();
     const touch = await page.context().newCDPSession(page);
-    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: resultRect.x + 20, y: resultRect.y + 15 }] });
+    const point = y => ({ x: box.x + box.width * 550 / 640, y: box.y + box.height * y / 480 });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(116)] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(180)] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(150);
+    need(!await level.isVisible(), '滑动触发添加');
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(116)] });
     await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await touch.detach();
-    need(await waitFor(async () => !await query.isVisible()), '触摸选择结果失败');
-    await sleep(200);
-    await clickCanvas(270 / 640, 452 / 480);
-    await sleep(250);
+    need(await waitFor(() => level.isVisible()) && await level.inputValue() === '1', '装备等级默认值错误');
+    await level.fill('10');
+    await tap(250, 304);
+    need(await level.inputValue() === '10' && await level.isVisible(), '越界输入未保留');
+    await back();
+    need(await waitFor(() => query.isVisible()) && await query.inputValue() === '青釭剑', '取消等级表单丢失搜索');
+    await tap(550, 116);
+    need(await level.inputValue() === '1', '再次添加未重置等级');
+    await level.fill('5');
+    await tap(250, 304);
+    await tap(550, 116);
+    need(!await level.isVisible(), '重复添加宝物');
+    await tap(415, 86);
+    const filtered = await sig();
+    await tap(550, 116);
+    need(!await level.isVisible() && diff(filtered, await sig()) < 1, '消耗品分类仍显示武器');
+    await query.fill('88');
+    await tap(550, 116);
+    need(!await level.isVisible(), '消耗品出现等级表单');
     need(await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup')) === originalBackup, '重复修改覆盖了首次备份');
     await page.keyboard.press('Escape');
     await sleep(350);
@@ -1213,16 +1228,21 @@ async function main() {
     need(modified && JSON.parse(modified).v === 'trainer-2' && JSON.parse(modified).trainer?.modified && !modified.includes('searching'), '修改存档状态异常');
     const countItem = raw => JSON.parse(raw).inventory.filter(([id]) => id === 22).length;
     need(countItem(modified) === countItem(originalBackup) + 1, '搜索选中的道具未添加');
+    const saved = JSON.parse(modified), original = JSON.parse(originalBackup);
+    need(saved.roster.length === original.roster.length + 2, '连续加入人数错误');
+    need(JSON.stringify(saved.officers.find(o => o.person === 0)) === JSON.stringify(original.officers.find(o => o.person === 0)), '人物属性未还原');
+    need(saved.inventory.some(([id, lv]) => id === 22 && lv === 5) && saved.inventory.some(([id, lv]) => id === 88 && lv === 1), '道具等级或消耗品添加错误');
     await reloadApp();
     await waitLoaded();
     need(await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup')) === originalBackup, '重载后备份丢失');
     await domClick('#coverLoad');
     need(await waitFor(slotVisible) && await clickSlot(5), '重载后无法读取修改存档');
     need(await waitFor(async () => diff(campSig, await sig()) <= 3), '修改档未恢复本阵');
-    await openMenuAndClickTrainer();
+    await openTrainer();
     await search();
-    await page.keyboard.press('Escape');
-    await page.keyboard.press('Escape');
+    await back();
+    need(await query.isVisible() && !await query.evaluate(el => el === document.activeElement), '返回键未退出搜索焦点');
+    await back();
     need(await waitFor(async () => diff(campSig, await sig()) <= 3), '锁定状态关闭窗口失败');
     // 通过读取存档界面的“金手指开启前备份”恢复
     await domClick('#load');
@@ -1235,10 +1255,10 @@ async function main() {
     need(picked, '读档窗口缺少金手指开启前备份入口');
     need(await ev(() => JSON.parse(window.EKD5_HOST.store.get('ekd5-trainer-backup-history'))[0].raw) === olderBackup, '历史备份未保留');
     need(await waitFor(async () => diff(campSig, await sig()) <= 3, 10000), '读取金手指备份后未恢复本阵');
-    await openMenuAndClickTrainer();
+    await openTrainer(false);
     await shot('10-trainer-restored-confirm');
-    need(await menuShown() && await warningShown(), '恢复备份后仍处于锁定状态');
-    await clickCanvas(356 / 640, 410 / 480);
+    await domClick('#confirmOk');
+    need(await waitFor(() => query.isVisible()), '恢复备份后未直接打开人物页');
     await sleep(250);
     await ev(() => {
       const store = window.EKD5_HOST.store;
@@ -1246,15 +1266,16 @@ async function main() {
       store.set = (key, value) => key === 'ekd5-trainer-backup' ? false : set(key, value);
       window.restoreStoreSet = () => { store.set = set; };
     });
-    await clickCanvas(438 / 640, 421 / 480);
+    await tap(550, 116);
+    await tap(250, 304);
     need(await waitFor(async () => diff(campSig, await sig()) <= 3), '备份失败后未回滚到本阵');
     await ev(() => window.restoreStoreSet());
     need(await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup')) === originalBackup, '备份失败覆盖了旧档');
     need(await ev(() => JSON.parse(window.EKD5_HOST.store.get('ekd5-trainer-backup-history'))[0].raw) === olderBackup, '备份失败时历史列表发生变化');
-    await openMenuAndClickTrainer();
-    need(await menuShown() && await warningShown(), '回滚后金手指仍处于锁定状态');
-    await page.keyboard.press('Escape');
-    need(await waitFor(async () => diff(campSig, await sig()) <= 3), '回滚后无法关闭确认');
+    await openTrainer(false);
+    await back();
+    await back();
+    need(await waitFor(async () => diff(campSig, await sig()) <= 3), '回滚后无法关闭确认与设置');
     await domClick('#load');
     need(await waitFor(slotVisible), '读档窗口未打开');
     const beforeHistoryLoad = await ev(() => window.frameTimes.length);
@@ -1265,14 +1286,32 @@ async function main() {
     need(await waitFor(slotVisible) && await clickSlot(6), '历史备份恢复后无法保存');
     const recovered = await waitFor(() => ev(() => window.EKD5_HOST.store.get('ekd5-slot-6')));
     need(recovered && JSON.parse(recovered).gold === JSON.parse(olderBackup).gold, '历史备份金币不正确 ' + JSON.parse(recovered)?.gold + '/' + JSON.parse(olderBackup).gold);
-    await domClick('#bar #snd');
-    need(await waitFor(overlayOpen, 2000), '设置面板没有再次打开');
-    await ev(() => document.getElementById('sndTab-play').click());
-    const prefOff = await ev(() => { const b = document.querySelector('[data-setting="trainerPref"] button[data-value="0"]'); if (!b) return false; b.click(); return true; });
-    need(prefOff, '找不到金手指关闭按钮');
-    await domClick('#sndClose');
-    need(await waitFor(overlayClosed, 2000), '设置面板未关闭');
-    return { tabs: 5, search: true, ime: true, touch: true, confirm: true, backup: true, restored: true, rollback: true };
+    // 临时填满库存，验证行内提示和拒绝添加，并恢复测试前的槽位。
+    await ev(raw => {
+      const full = JSON.parse(raw);
+      while (full.inventory.length < 200) full.inventory.push([88, 1]);
+      window.EKD5_HOST.store.set('ekd5-slot-6', JSON.stringify(full));
+    }, recovered);
+    const loadSix = async () => {
+      await domClick('#load');
+      need(await waitFor(slotVisible) && await clickSlot(6), '库存测试读档失败');
+      need(await waitFor(async () => !await slotVisible() && await ev(() => !document.getElementById('menu').disabled)), '库存测试未回到本阵');
+      await sleep(350);
+    };
+    await loadSix();
+    await openTrainer();
+    await tap(200, 56);
+    await query.fill('88');
+    await sleep(150);
+    const fullSig = await sig();
+    await tap(550, 116);
+    need(diff(fullSig, await sig()) > 0.5 && await query.isVisible(), '仓库已满缺少反馈');
+    need(await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup')) === originalBackup, '仓库已满仍触发修改');
+    await page.keyboard.press('Escape');
+    await sleep(350);
+    await ev(raw => window.EKD5_HOST.store.set('ekd5-slot-6', raw), recovered);
+    await loadSix();
+    return { tabs: 4, search: true, ime: true, touch: true, confirm: true, backup: true, restored: true, rollback: true, fullInventory: true };
   });
   if (failed) throw new Error(failed);
   if (mode === 'web') await step('T3e 素材设置：全量加载/覆盖/卸载与基础数据保护', async () => {

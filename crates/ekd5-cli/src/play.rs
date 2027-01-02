@@ -516,7 +516,6 @@ pub fn run_play(data: &Path, out: &Path, route_name: &str, max_ticks: u32) -> bo
     eng.movies = false;
     eng.entropy = 0;
     eng.merit_default = std::env::var("EKD5_MERIT").is_ok();
-    eng.trainer_pref = std::env::var("EKD5_TRAINER").is_ok_and(|v| v == "1");
     // 当前测试条件：无开局额外等级；全员正常初始等级/正常升级；使用既有 cheat 测试模式
     eng.test_level_bonus = Vec::new();
     eng.test_player_999 = false;

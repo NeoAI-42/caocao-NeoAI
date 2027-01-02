@@ -38,9 +38,13 @@ pub const PAGE_OFFICER: usize = 0;
 pub const PAGE_ITEM: usize = 1;
 pub const PAGE_JOB: usize = 2;
 pub const PAGE_TERRAIN: usize = 3;
-pub const PAGE_JOIN: usize = 4;
-pub const PAGE_COUNT: usize = 5;
-const PAGE_LABELS: [&str; PAGE_COUNT] = ["武将", "道具", "兵种", "地形", "加入"];
+pub const PAGE_COUNT: usize = 4;
+const PAGE_LABELS: [&str; PAGE_COUNT] = ["人物", "道具", "兵种", "地形"];
+const PERSON_FILTERS: &[&str] = &["未在队", "全部", "在队"];
+const ITEM_FILTERS: &[&str] = &["全部", "武器", "防具", "辅助", "消耗品"];
+// 玉玺、蛇矛、没羽箭、方天画戟、雌雄双剑、双鞭、青龙偃月刀、赤兔马、遁甲天书、豆袋、镜铠、白虎宝玉。
+const CORE_TREASURES: &[u8] = &[82, 26, 72, 27, 21, 31, 25, 62, 78, 81, 44, 86];
+
 const OFFICER_LABELS: [&str; OFFICER_FIELDS] = [
     "基础武力", "基础统率", "基础智力", "基础敏捷", "基础运气",
     "有效武力", "有效统率", "有效智力", "有效敏捷", "有效运气",
@@ -78,25 +82,89 @@ pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[derive(Clone, Debug)]
+enum Action {
+    Join(usize),
+    Add(u8, String),
+    Remove(usize),
+}
+
+#[derive(Clone, Debug, Default)]
+struct Catalog {
+    query: String,
+    filter: usize,
+    ids: Vec<usize>,
+    selected: Option<usize>,
+    first: Option<usize>,
+    // 临时筛选隐藏了当前行时，清空筛选后仍能回到原人物或道具。
+    anchor: Option<(usize, Option<usize>)>,
+}
+
+impl Catalog {
+    fn position(&self, id: Option<usize>) -> Option<usize> {
+        self.ids.iter().position(|&p| Some(p) == id)
+    }
+
+    fn top(&self) -> usize {
+        self.position(self.first).unwrap_or(0)
+    }
+
+    fn select(&mut self, index: usize) {
+        self.anchor = None;
+        let index = index.min(self.ids.len().saturating_sub(1));
+        self.selected = self.ids.get(index).copied();
+        let top = self.top().clamp(index.saturating_sub(VISIBLE - 1), index)
+            .min(self.ids.len().saturating_sub(VISIBLE));
+        self.first = self.ids.get(top).copied();
+    }
+
+    fn step(&mut self, pressed: u32) -> Option<usize> {
+        let index = self.position(self.selected)?;
+        let next = if pressed & key::PAGEUP != 0 {
+            (index + self.ids.len() - 1) % self.ids.len()
+        } else if pressed & key::PAGEDOWN != 0 {
+            (index + 1) % self.ids.len()
+        } else {
+            return None;
+        };
+        self.select(next);
+        self.selected
+    }
+
+    fn replace(&mut self, ids: Vec<usize>) {
+        let previous = self.position(self.selected).unwrap_or(0);
+        let selected = self.selected;
+        let anchor = self.anchor.or_else(|| self.selected.map(|id| (id, self.first)));
+        self.ids = ids;
+        if let Some((id, first)) = anchor {
+            if let Some(index) = self.position(Some(id)) {
+                self.first = first;
+                self.select(index);
+                return;
+            }
+        }
+        self.select(self.position(selected).unwrap_or(previous));
+        self.anchor = anchor;
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TrainerUi {
-    /// 首次打开前的确认警告弹窗
-    pub confirm: bool,
-    /// 确认弹窗选择：0=确认打开，1=取消（默认取消）
+    /// 操作确认选择：0=确定，1=取消（默认取消）
     pub confirm_sel: usize,
     pub page: usize,
-    pub searching: bool,
-    pub officer_sel: usize,
+    catalogs: [Catalog; PAGE_COUNT],
+    baseline: std::collections::HashMap<usize, Officer>,
+    editing: bool,
+    inventory: bool,
+    action: Option<Action>,
     pub officer_row: usize,
-    pub item_id: usize,
-    pub item_lv: u8,
     pub inv_sel: usize,
     pub job_sel: usize,
     pub job_row: usize,
     pub terrain_row: usize,
     pub terrain_sel: usize,
     pub terrain_field: usize,
-    pub join_sel: usize,
     pub message: String,
 }
 
@@ -105,12 +173,23 @@ const TAB_X0: i32 = 52;
 const TAB_Y: i32 = 44;
 const TAB_W: i32 = 98;
 const TAB_H: i32 = 24;
-const SEARCH: (i32, i32, i32, i32) = (542, TAB_Y, 48, TAB_H);
+const VISIBLE: usize = 10;
+const LIST_START: i32 = 104;
+const LINE: i32 = 27;
+const FORM: (i32, i32, i32, i32) = (132, 144, 376, 192);
+const ACCEPT: (i32, i32, i32, i32) = (194, 288, 112, 32);
+const CANCEL: (i32, i32, i32, i32) = (334, 288, 112, 32);
+
+fn filter_rect(i: usize) -> (i32, i32, i32, i32) {
+    (52 + 82 * i as i32, 72, 78, 26)
+}
+
+fn row_button(row: usize) -> (i32, i32, i32, i32) {
+    (514, LIST_START + row as i32 * LINE, 74, 25)
+}
+
 const LIST_X: i32 = 52;
 const LIST_W: i32 = 160;
-const ITEM_LIST_W: i32 = 210;
-const INV_X: i32 = 276;
-const INV_W: i32 = 308;
 const TERRAIN_LIST_X: i32 = 206;
 const TERRAIN_LIST_W: i32 = 380;
 const RX: i32 = 226;
@@ -125,17 +204,6 @@ const ADJ_GAP: i32 = 6;
 const ACT_Y: i32 = 440;
 const ACT_H: i32 = 26;
 const MSG_Y: i32 = 388;
-const CONFIRM: (i32, i32, i32, i32) = (WIN.0 + 20, WIN.1 + 38, WIN.2 - 40, WIN.3 - 72);
-const CONFIRM_LINES: [&str; 7] = [
-    "打开金手指会严重影响游戏体验，请谨慎打开。",
-    "· 首次实际修改数据时，会自动备份打开前的当前存档；",
-    "  可在「读取存档」→「金手指备份」恢复。",
-    "· 实际修改后，自动标记为已修改并锁定开启，无法关闭。",
-    "· 修改后的存档使用新版格式，旧版本游戏无法读取（不兼容）。",
-    "· 仅打开窗口但未修改时，关闭窗口仍保持原版状态。",
-    "确认要打开金手指吗？",
-];
-
 fn inside((mx, my): (i32, i32), (rx, ry, rw, rh): (i32, i32, i32, i32)) -> bool {
     mx >= rx && mx < rx + rw && my >= ry && my < ry + rh
 }
@@ -154,14 +222,6 @@ fn adj_rect(i: usize) -> (i32, i32, i32, i32) {
 
 fn act_rect(i: usize) -> (i32, i32, i32, i32) {
     (RX + i as i32 * 96, ACT_Y, 90, ACT_H)
-}
-
-fn confirm_rect(i: usize) -> (i32, i32, i32, i32) {
-    let w = 132;
-    let h = 28;
-    let y = CONFIRM.1 + CONFIRM.3 - 40;
-    let x1 = CONFIRM.0 + CONFIRM.2 - 14 - w;
-    if i == 0 { (x1 - 12 - w, y, w, h) } else { (x1, y, w, h) }
 }
 
 fn top_of(sel: usize, len: usize, rows: usize) -> usize {
@@ -197,9 +257,12 @@ fn terrain_cost_step(cur: u8, delta: i32) -> u8 {
 }
 
 impl<A: Assets> Engine<A> {
-    /// 金手指入口是否可用：已修改存档始终可用；未修改存档仅本次已打开或宿主偏好开启时可用
-    pub fn trainer_available(&self) -> bool {
-        self.trainer_on || self.trainer_open || self.trainer_pref
+    pub fn can_open_trainer(&self) -> bool {
+        self.camp.as_ref().is_some_and(|camp| camp.info.is_none())
+            && self.info_ui.is_none()
+            && self.equip_ui.is_none()
+            && self.sortie_ui.is_none()
+            && self.can_quick_save()
     }
 
     pub fn trainer_job_count(&self) -> usize {
@@ -214,69 +277,127 @@ impl<A: Assets> Engine<A> {
         self.persons.len().min(PERSON_LIMIT)
     }
 
-    /// 可编辑的武将：已加入的顺序 + 已存在但不在 roster 的武将
-    pub fn trainer_officer_ids(&self) -> Vec<usize> {
-        let mut v = self.roster.clone();
-        if self.officers.len() == v.len() && v.iter().all(|p| self.officers.contains_key(p)) {
-            return v;
-        }
-        let joined: std::collections::HashSet<_> = v.iter().copied().collect();
-        let mut extra: Vec<usize> = self.officers.keys().copied().filter(|p| !joined.contains(p)).collect();
-        extra.sort_unstable();
-        v.extend(extra);
-        v
+    fn person_summary(&self, id: usize) -> (u16, u8) {
+        let person = &self.persons[id];
+        let (base, job) = self.officers.get(&id).map_or((person.stats, person.job), |o| (o.base, o.job));
+        (base.into_iter().map(u16::from).sum::<u16>() * 2, job)
     }
 
-    /// 搜索结果用实际编号，武将页的列表下标与人物编号可能不同。
-    pub fn trainer_search(&self, query: &str) -> Vec<(usize, String)> {
-        let Some(ui) = self.trainer_ui.as_ref().filter(|ui| ui.searching) else {
-            return Vec::new();
-        };
-        let query = query.trim();
-        let number = query.parse::<usize>().ok();
-        let ids = match ui.page {
-            PAGE_OFFICER => self.trainer_officer_ids(),
-            PAGE_ITEM => (0..ITEM_COUNT).collect(),
-            PAGE_JOB => (0..self.trainer_job_count()).collect(),
-            PAGE_TERRAIN => (0..30).collect(),
-            PAGE_JOIN => (0..self.trainer_person_limit()).collect(),
-            _ => return Vec::new(),
-        };
-        ids.into_iter().filter_map(|id| {
-            let name = match ui.page {
-                PAGE_OFFICER | PAGE_JOIN => self.persons.get(id).map(|p| p.name.clone()).unwrap_or_default(),
-                PAGE_ITEM => item_name(&self.items, id as u8),
-                PAGE_JOB => self.job_names.get(id).cloned().unwrap_or_else(|| format!("兵种{id}")),
-                _ => self.terrain_names.get(id).cloned().unwrap_or_else(|| format!("地形{id}")),
-            };
-            (number == Some(id) || (number.is_none() && name.contains(query))).then_some((id, name))
-        }).collect()
+    fn person_label(&self, id: usize) -> String {
+        let (sum, job) = self.person_summary(id);
+        let name = self.job_names.get(job as usize).map_or("未知", String::as_str);
+        format!("{:>3} {} {} 五维合计 {sum}", id, self.persons[id].name, name)
     }
 
-    pub fn trainer_search_finish(&mut self, selected: Option<usize>) {
-        let Some(mut ui) = self.trainer_ui.take() else { return };
-        if ui.searching {
-            ui.searching = false;
-            if let Some(id) = selected {
-                match ui.page {
-                    PAGE_OFFICER => {
-                        if let Some(index) = self.trainer_officer_ids().iter().position(|&p| p == id) {
-                            ui.officer_sel = index;
-                        }
-                    }
-                    PAGE_ITEM if id < ITEM_COUNT => {
-                        ui.item_id = id;
-                        ui.item_lv = ui.item_lv.clamp(1, self.trainer_item_max_level(id as u8));
-                    }
-                    PAGE_JOB if id < self.trainer_job_count() => ui.job_sel = id,
-                    PAGE_TERRAIN if id < 30 => ui.terrain_sel = id,
-                    PAGE_JOIN if id < self.trainer_person_limit() => ui.join_sel = id,
-                    _ => {}
-                }
-                ui.message.clear();
+    fn item_rank(&self, id: u8) -> (usize, u8, std::cmp::Reverse<u16>, u8) {
+        let kind = self.items.get(id as usize * 25 + 17).copied().unwrap_or(255);
+        let cat = item_cat(kind);
+        if self.is_treasure(id) {
+            if let Some(priority) = CORE_TREASURES.iter().position(|&v| v == id) {
+                return (priority, 0, std::cmp::Reverse(0), id);
             }
         }
+        let group = match kind {
+            0x4c => 1,
+            0x4b => 2,
+            0x46..=0x4a => 3,
+            _ if self.is_treasure(id) => 4,
+            0x3f..=0x45 => 6,
+            _ if cat == 3 => 7,
+            _ => 5,
+        };
+        let power = crate::officer::item_power(&self.items, id, self.trainer_item_max_level(id));
+        (CORE_TREASURES.len() + group, if group == 5 { cat } else { 0 },
+            std::cmp::Reverse(if group >= 5 { power } else { 0 }), id)
+    }
+
+    fn refresh_catalog(&self, ui: &mut TrainerUi, page: usize) {
+        let list = &mut ui.catalogs[page];
+        let query = list.query.trim();
+        let number = query.parse::<usize>().ok();
+        let matches = |id: usize, name: &str| number.map_or_else(|| name.contains(query), |n| n == id);
+        let mut ids = Vec::new();
+        if page == PAGE_OFFICER {
+            for id in 0..self.trainer_person_limit() {
+                if matches(id, &self.persons[id].name)
+                    && (list.filter == 1 || self.roster.contains(&id) == (list.filter == 2)) {
+                    ids.push(id);
+                }
+            }
+            ids.sort_by_cached_key(|&id| (std::cmp::Reverse(self.person_summary(id).0), self.roster.contains(&id), id));
+        } else if page == PAGE_ITEM {
+            for id in 0..ITEM_COUNT {
+                let kind = self.items.get(id * 25 + 17).copied().unwrap_or(255);
+                if matches(id, &item_name(&self.items, id as u8))
+                    && (list.filter == 0 || list.filter == item_cat(kind) as usize + 1) {
+                    ids.push(id);
+                }
+            }
+            ids.sort_by_cached_key(|&id| self.item_rank(id as u8));
+        } else {
+            let (names, count) = if page == PAGE_JOB {
+                (&self.job_names, self.trainer_job_count())
+            } else {
+                (&self.terrain_names, 30)
+            };
+            ids.extend((0..count).filter(|&id| matches(id, names.get(id).map_or("", String::as_str))));
+        }
+        list.replace(ids);
+        if let Some(id) = list.selected {
+            if page == PAGE_JOB { ui.job_sel = id; }
+            if page == PAGE_TERRAIN { ui.terrain_sel = id; }
+        }
+    }
+
+    pub fn trainer_input(&self) -> Option<(bool, &str)> {
+        let ui = self.trainer_ui.as_ref()?;
+        if let Some(Action::Add(_, value)) = &ui.action {
+            return Some((true, value));
+        }
+        if ui.action.is_some() || ui.editing || ui.inventory {
+            return None;
+        }
+        Some((false, &ui.catalogs[ui.page].query))
+    }
+
+    pub fn trainer_set_input(&mut self, value: String) {
+        if self.trainer_input().is_none() { return; }
+        let mut ui = self.trainer_ui.take().unwrap();
+        ui.message.clear();
+        if let Some(Action::Add(_, input)) = &mut ui.action {
+            *input = value;
+        } else {
+            let page = ui.page;
+            ui.catalogs[page].query = value;
+            self.refresh_catalog(&mut ui, page);
+        }
         self.trainer_ui = Some(ui);
+    }
+
+    fn can_restore(&self, ui: &TrainerUi, id: usize) -> bool {
+        let Some(old) = ui.baseline.get(&id) else { return false };
+        self.officers.get(&id).is_some_and(|o| {
+            o.base != old.base || o.stats != old.stats || o.level != old.level || o.job != old.job
+                || o.max_hp != old.max_hp || o.max_mp != old.max_mp
+        })
+    }
+
+    fn restore_person(&mut self, ui: &mut TrainerUi, id: usize) {
+        if !self.can_restore(ui, id) { return; }
+        let old = &ui.baseline[&id];
+        let o = self.officers.get_mut(&id).unwrap();
+        o.base = old.base;
+        o.stats = old.stats;
+        o.level = old.level;
+        o.job = old.job;
+        o.max_hp = old.max_hp;
+        o.max_mp = old.max_mp;
+        o.raw_hp = old.raw_hp;
+        o.raw_mp = old.raw_mp;
+        self.trainer_sync_unit(id);
+        self.trainer_mark(&format!("还原人物 {id}"));
+        self.refresh_catalog(ui, PAGE_OFFICER);
+        ui.message = format!("{} 已还原本次修改", self.persons[id].name);
     }
 
     fn trainer_mark(&mut self, msg: &str) -> bool {
@@ -297,20 +418,25 @@ impl<A: Assets> Engine<A> {
         true
     }
 
-    /// 打开金手指窗口（本阵菜单调用；未启用入口时不打开）。
-    /// 未修改存档首次打开时先显示确认警告；此时暂存一份修改前的完整中途存档，
-    /// 只有第一次实际修改发生时才交给宿主保存为“金手指备份”。
-    pub fn open_trainer(&mut self) {
-        if !self.trainer_available() || self.trainer_ui.is_some() {
-            return;
+    /// 设置确认后直接打开。首次实际修改时才将暂存的原版存档交给宿主。
+    pub fn open_trainer(&mut self) -> bool {
+        if !self.can_open_trainer() {
+            return false;
         }
-        if !self.trainer_on && !self.trainer_open {
+        if !self.trainer_on {
             self.trainer_pending_backup = self.quick_save();
-            self.trainer_ui = Some(TrainerUi { confirm: true, confirm_sel: 1, ..Default::default() });
-        } else {
-            self.trainer_ui = Some(TrainerUi::default());
+            if self.trainer_pending_backup.is_none() {
+                return false;
+            }
+            self.trainer_open = true;
         }
+        let mut ui = TrainerUi { baseline: self.officers.clone(), confirm_sel: 1, ..Default::default() };
+        for page in 0..PAGE_COUNT {
+            self.refresh_catalog(&mut ui, page);
+        }
+        self.trainer_ui = Some(ui);
         self.sounds.push(Sound::Effect("SE00.WAV".into()));
+        true
     }
 
     /// 新游戏 / 周目继承时清除金手指状态并恢复原始数据表
@@ -614,15 +740,13 @@ impl<A: Assets> Engine<A> {
     }
 
     pub fn trainer_add_item(&mut self, id: u8, lv: u8) -> bool {
-        if id as usize >= ITEM_COUNT || self.items.len() < id as usize * 25 + 25 || self.inventory.len() >= STORE_MAX {
+        if self.item_error(id).is_some() {
             return false;
         }
-        if item_name(&self.items, id).trim().is_empty() || self.items[id as usize * 25 + 17] == 0xFF {
-            return false;
-        }
-        if self.is_treasure(id) && !self.missing_treasures().contains(&id) {
-            return false;
-        }
+        self.insert_trainer_item(id, lv)
+    }
+
+    fn insert_trainer_item(&mut self, id: u8, lv: u8) -> bool {
         let lv = lv.clamp(1, self.trainer_item_max_level(id));
         self.inventory.push((id, lv));
         if let Scene::Battle(b) = &mut self.scene {
@@ -659,13 +783,23 @@ impl<A: Assets> Engine<A> {
     }
 
     /// 加入任意有效人物（0..min(512,人数)）；已在队伍中则不做任何改变
-    pub fn trainer_join_person(&mut self, p: usize) -> bool {
+    fn can_join_person(&self, p: usize) -> bool {
         if p >= self.trainer_person_limit() || self.roster.contains(&p) {
             return false;
         }
-        let Some(r) = self.person_data.get(p * 32..p * 32 + 32) else { return false };
-        if self.persons[p].name.trim().is_empty() || r[0] == 0 || r[26] as usize >= self.trainer_job_count() || r[23..25] == [0, 0] {
-            return false;
+        self.officers.contains_key(&p) || self.person_data.get(p * 32..p * 32 + 32).is_some_and(|r| {
+            !self.persons[p].name.trim().is_empty() && r[0] != 0
+                && (r[26] as usize) < self.trainer_job_count() && r[23..25] != [0, 0]
+        })
+    }
+
+    pub fn trainer_join_person(&mut self, p: usize) -> bool {
+        if !self.can_join_person(p) { return false; }
+        if self.officers.contains_key(&p) {
+            self.roster.push(p);
+            self.officers.get_mut(&p).unwrap().trainer_exp = true;
+            self.note_treasures();
+            return self.trainer_mark(&format!("加入人物 {p}"));
         }
         self.join_officer(p, 0);
         if let Some(o) = self.officers.get_mut(&p) {
@@ -686,17 +820,10 @@ impl<A: Assets> Engine<A> {
     }
 
     fn trainer_officer_msg(&mut self, ui: &mut TrainerUi, delta: i32) {
-        let ids = self.trainer_officer_ids();
-        if ids.is_empty() {
-            ui.message = "没有可编辑的武将".into();
-            self.sounds.push(Sound::Effect("SE00.WAV".into()));
-            return;
-        }
-        ui.officer_sel = ui.officer_sel.min(ids.len() - 1);
-        ui.officer_row = ui.officer_row.min(OFFICER_FIELDS - 1);
-        let person = ids[ui.officer_sel];
+        let Some(person) = ui.catalogs[PAGE_OFFICER].selected else { return };
         let ok = self.trainer_adjust_officer_field(person, ui.officer_row, delta);
         self.sounds.push(Sound::Effect(if ok { "SE02.WAV" } else { "SE00.WAV" }.into()));
+        if ok { self.refresh_catalog(ui, PAGE_OFFICER); }
         ui.message = if ok {
             format!("人物{person} {} 已调整", OFFICER_LABELS[ui.officer_row])
         } else {
@@ -705,6 +832,7 @@ impl<A: Assets> Engine<A> {
     }
 
     fn trainer_job_msg(&mut self, ui: &mut TrainerUi, delta: i32) {
+        if ui.catalogs[PAGE_JOB].ids.is_empty() { return; }
         let n = self.trainer_job_count();
         if n == 0 {
             ui.message = "兵种表尚未载入".into();
@@ -724,6 +852,7 @@ impl<A: Assets> Engine<A> {
     }
 
     fn trainer_terrain_msg(&mut self, ui: &mut TrainerUi, delta: i32) {
+        if ui.catalogs[PAGE_TERRAIN].ids.is_empty() { return; }
         let rows = self.trainer_move_rows();
         if rows == 0 {
             ui.message = "地形表尚未载入".into();
@@ -743,67 +872,175 @@ impl<A: Assets> Engine<A> {
         };
     }
 
-    fn trainer_item_add_msg(&mut self, ui: &mut TrainerUi) {
-        let id = ui.item_id.min(ITEM_COUNT - 1) as u8;
-        let max = self.trainer_item_max_level(id);
-        ui.item_lv = ui.item_lv.clamp(1, max.max(1));
-        let lv = ui.item_lv;
-        let name = item_name(&self.items, id);
-        if self.trainer_add_item(id, lv) {
-            self.sounds.push(Sound::Effect("SE02.WAV".into()));
-            ui.message = format!("已添加 {name} Lv{lv}");
+    fn item_error(&self, id: u8) -> Option<&'static str> {
+        let offset = id as usize * 25;
+        if id as usize >= ITEM_COUNT || self.items.len() < offset + 25
+            || self.items[offset + 17] == 255 || item_name(&self.items, id).trim().is_empty() {
+            return Some("该道具不允许添加");
+        }
+        if self.is_treasure(id) && !self.missing_treasures().contains(&id) {
+            return Some("已持有该宝物");
+        }
+        (self.inventory.len() >= STORE_MAX).then_some("仓库已满（200）")
+    }
+
+    fn add_item(&mut self, ui: &mut TrainerUi, id: u8, level: u8) {
+        if let Some(error) = self.item_error(id) {
+            ui.message = error.into();
         } else {
-            self.sounds.push(Sound::Effect("SE00.WAV".into()));
-            ui.message = if self.inventory.len() >= STORE_MAX { "仓库已满（200）".into() } else { "无法添加该道具".into() };
+            self.insert_trainer_item(id, level);
+            ui.inv_sel = self.inventory.len() - 1;
+            ui.message = format!("已添加 {} Lv{level}", item_name(&self.items, id));
         }
     }
 
-    fn trainer_item_remove_msg(&mut self, ui: &mut TrainerUi) {
-        if self.inventory.is_empty() {
-            ui.message = "仓库为空".into();
-            self.sounds.push(Sound::Effect("SE00.WAV".into()));
+    fn activate(&mut self, ui: &mut TrainerUi) {
+        let Some(id) = ui.catalogs[ui.page].selected else { return };
+        ui.message.clear();
+        ui.confirm_sel = 1;
+        if ui.page == PAGE_OFFICER {
+            if self.roster.contains(&id) {
+                ui.editing = true;
+                ui.officer_row = 0;
+            } else if self.can_join_person(id) {
+                ui.action = Some(Action::Join(id));
+            } else {
+                ui.message = "该人物无法加入".into();
+            }
+        } else if let Some(error) = self.item_error(id as u8) {
+            ui.message = error.into();
+        } else if self.trainer_item_max_level(id as u8) > 1 {
+            ui.confirm_sel = 0;
+            ui.action = Some(Action::Add(id as u8, "1".into()));
+        } else {
+            self.add_item(ui, id as u8, 1);
+        }
+    }
+
+    fn resolve_action(&mut self, ui: &mut TrainerUi, accept: bool) {
+        let Some(action) = ui.action.take() else { return };
+        ui.message.clear();
+        if !accept { return; }
+        match action {
+            Action::Join(id) => {
+                if self.trainer_join_person(id) {
+                    ui.baseline.insert(id, self.officers[&id].clone());
+                    self.refresh_catalog(ui, PAGE_OFFICER);
+                    let list = &mut ui.catalogs[PAGE_OFFICER];
+                    list.anchor = None;
+                    if list.filter == 0 {
+                        let index = list.position(list.selected).unwrap_or(0);
+                        let valid = |&id: &usize| self.can_join_person(id);
+                        if let Some(next) = list.ids.iter().skip(index).position(valid) {
+                            list.select(index + next);
+                        } else if let Some(previous) = list.ids.iter().take(index).rposition(valid) {
+                            list.select(previous);
+                        }
+                    }
+                    ui.message = format!("{} 已加入队伍", self.persons[id].name);
+                } else {
+                    ui.message = "该人物无法加入".into();
+                }
+            }
+            Action::Add(id, value) => {
+                let max = self.trainer_item_max_level(id);
+                let level = value.trim().parse::<u8>().ok().filter(|lv| (1..=max).contains(lv));
+                if let Some(level) = level {
+                    self.add_item(ui, id, level);
+                } else {
+                    ui.message = format!("等级超出范围，请输入 1..{max} 的整数");
+                    ui.action = Some(Action::Add(id, value));
+                }
+            }
+            Action::Remove(index) => {
+                if self.trainer_remove_item(index) {
+                    ui.inv_sel = index.min(self.inventory.len().saturating_sub(1));
+                    ui.message = "已删除道具".into();
+                }
+            }
+        }
+    }
+
+    fn update_catalog(&mut self, ui: &mut TrainerUi) {
+        let inp = &self.input;
+        let pr = inp.pressed;
+        let tap = if inp.tap { inp.mouse } else { None };
+        let hit = |r| tap.is_some_and(|m| inside(m, r));
+        let decide = pr & key::DECIDE != 0 && !inp.click;
+        let page = ui.page;
+        if ui.editing {
+            if let Some((x, y)) = tap {
+                if x >= LIST_X && y >= ROW_Y && y < ROW_Y + OFFICER_FIELDS as i32 * ROW_H {
+                    ui.officer_row = ((y - ROW_Y) / ROW_H) as usize;
+                }
+            }
+            if pr & key::UP != 0 { ui.officer_row = (ui.officer_row + OFFICER_FIELDS - 1) % OFFICER_FIELDS; }
+            if pr & key::DOWN != 0 { ui.officer_row = (ui.officer_row + 1) % OFFICER_FIELDS; }
+            if hit(act_rect(0)) || pr & key::INFO != 0 {
+                if let Some(id) = ui.catalogs[page].selected { self.restore_person(ui, id); }
+            } else if hit(act_rect(1)) || decide {
+                ui.editing = false;
+            } else if let Some(delta) = [-5, -1, 1, 5].into_iter().enumerate()
+                .find_map(|(i, d)| hit(adj_rect(i)).then_some(d))
+                .or_else(|| (pr & key::LEFT != 0).then_some(-1))
+                .or_else(|| (pr & key::RIGHT != 0).then_some(1)) {
+                self.trainer_officer_msg(ui, delta);
+            }
             return;
         }
-        ui.inv_sel = ui.inv_sel.min(self.inventory.len() - 1);
-        let (id, lv) = self.inventory[ui.inv_sel];
-        let name = item_name(&self.items, id);
-        if self.trainer_remove_item(ui.inv_sel) {
-            ui.inv_sel = ui.inv_sel.min(self.inventory.len().saturating_sub(1));
-            self.sounds.push(Sound::Effect("SE02.WAV".into()));
-            ui.message = format!("已删除 {name} Lv{lv}");
-        } else {
-            self.sounds.push(Sound::Effect("SE00.WAV".into()));
-            ui.message = "无法删除".into();
+        if page == PAGE_ITEM {
+            if hit(act_rect(0)) {
+                ui.inventory = !ui.inventory;
+                ui.message.clear();
+                return;
+            }
+            if hit(adj_rect(2)) || hit(adj_rect(3)) {
+                self.trainer_gold_msg(ui, if hit(adj_rect(2)) { -1000 } else { 1000 });
+                return;
+            }
+            if pr & key::INFO != 0 || (ui.inventory && (hit(act_rect(1)) || decide)) {
+                if !self.inventory.is_empty() {
+                    ui.inventory = true;
+                    ui.confirm_sel = 1;
+                    ui.action = Some(Action::Remove(ui.inv_sel));
+                    ui.message.clear();
+                }
+                return;
+            }
         }
-    }
-
-    fn trainer_join_msg(&mut self, ui: &mut TrainerUi) {
-        let limit = self.trainer_person_limit();
-        if limit == 0 {
-            ui.message = "人物资料尚未载入".into();
-            self.sounds.push(Sound::Effect("SE00.WAV".into()));
+        let delta = if pr & key::UP != 0 { -1 } else if pr & key::DOWN != 0 { 1 }
+            else if pr & key::PAGEUP != 0 { -(VISIBLE as isize) }
+            else if pr & key::PAGEDOWN != 0 { VISIBLE as isize } else { 0 };
+        let row = tap.filter(|&(x, y)| x >= LIST_X && x < 588 && y >= LIST_START && y < LIST_START + VISIBLE as i32 * LINE)
+            .map(|(_, y)| ((y - LIST_START) / LINE) as usize);
+        if ui.inventory {
+            let top = top_of(ui.inv_sel, self.inventory.len(), VISIBLE);
+            let index = row.map_or(ui.inv_sel.saturating_add_signed(delta), |r| top + r);
+            if index < self.inventory.len() || row.is_none() {
+                ui.inv_sel = index.min(self.inventory.len().saturating_sub(1));
+            }
             return;
         }
-        ui.join_sel = ui.join_sel.min(limit - 1);
-        let p = ui.join_sel;
-        let name = self.persons.get(p).map(|x| x.name.clone()).unwrap_or_default();
-        if self.trainer_join_person(p) {
-            self.sounds.push(Sound::Effect("SE02.WAV".into()));
-            ui.message = format!("已加入 {p} {name}");
-        } else {
-            self.sounds.push(Sound::Effect("SE00.WAV".into()));
-            ui.message = if self.roster.contains(&p) { format!("{name} 已在队伍中（未改变）") } else { "无法加入".into() };
+        let filters = if page == PAGE_OFFICER { PERSON_FILTERS } else { ITEM_FILTERS };
+        if let Some(i) = (0..filters.len()).find(|&i| hit(filter_rect(i))) {
+            ui.catalogs[page].filter = i;
+            ui.message.clear();
+            self.refresh_catalog(ui, page);
+            return;
         }
-    }
-
-    fn trainer_adjust_item_level(&mut self, ui: &mut TrainerUi, delta: i32) {
-        let id = ui.item_id.min(ITEM_COUNT - 1) as u8;
-        let max = self.trainer_item_max_level(id).max(1);
-        let cur = ui.item_lv.clamp(1, max) as i32;
-        let next = (cur.saturating_add(delta)).clamp(1, max as i32) as u8;
-        ui.item_lv = next;
-        self.sounds.push(Sound::Effect(if next as i32 != cur { "SE02.WAV" } else { "SE00.WAV" }.into()));
-        ui.message = format!("等级 {} / {}", next, max);
+        let list = &mut ui.catalogs[page];
+        if let Some(row) = row {
+            let index = list.top() + row;
+            if index < list.ids.len() {
+                list.select(index);
+                if hit(row_button(row)) { self.activate(ui); }
+            }
+        } else if delta != 0 {
+            let index = list.position(list.selected).unwrap_or(0);
+            list.select(index.saturating_add_signed(delta));
+        } else if decide {
+            self.activate(ui);
+        }
     }
 
     fn trainer_gold_msg(&mut self, ui: &mut TrainerUi, delta: i32) {
@@ -815,95 +1052,40 @@ impl<A: Assets> Engine<A> {
     /// 本阵金手指窗口输入
     pub fn update_trainer(&mut self) {
         let Some(mut ui) = self.trainer_ui.take() else { return };
-        if ui.searching {
+        let inp = self.input.clone();
+        let cancel = inp.cancel || inp.alt || inp.pressed & key::CANCEL != 0;
+        let tap = if inp.tap { inp.mouse } else { None };
+        if ui.action.is_some() {
+            if inp.pressed & key::LEFT != 0 { ui.confirm_sel = 0; }
+            if inp.pressed & key::RIGHT != 0 { ui.confirm_sel = 1; }
+            if cancel || tap.is_some_and(|m| inside(m, CANCEL)) {
+                self.resolve_action(&mut ui, false);
+            } else if tap.is_some_and(|m| inside(m, ACCEPT)) || (inp.pressed & key::DECIDE != 0 && !inp.click) {
+                let accept = ui.confirm_sel == 0 || inp.tap;
+                self.resolve_action(&mut ui, accept);
+            }
             self.trainer_ui = Some(ui);
             return;
         }
-        if !self.trainer_available() {
-            self.trainer_open = false;
-            self.trainer_pending_backup = None;
+        if cancel && (ui.editing || ui.inventory) {
+            ui.editing = false;
+            ui.inventory = false;
+            self.trainer_ui = Some(ui);
             return;
         }
-        let inp = self.input.clone();
-        if ui.confirm {
-            // 菜单派发时 camp 暂时被取出，首个确认帧再捕获完整本阵状态。
-            if self.trainer_pending_backup.is_none() {
-                self.trainer_pending_backup = self.quick_save();
-            }
-            if inp.cancel || inp.alt || inp.pressed & key::CANCEL != 0 {
-                self.trainer_pending_backup = None;
-                self.sounds.push(Sound::Effect("SE01.WAV".into()));
-                return;
-            }
-            let pr = inp.pressed;
-            let mut action: Option<bool> = None;
-            if inp.tap {
-                if let Some((mx, my)) = inp.mouse {
-                    if inside((mx, my), confirm_rect(0)) {
-                        action = Some(true);
-                    } else if inside((mx, my), confirm_rect(1)) {
-                        action = Some(false);
-                    }
-                }
-            } else {
-                if pr & key::LEFT != 0 {
-                    ui.confirm_sel = 0;
-                }
-                if pr & key::RIGHT != 0 {
-                    ui.confirm_sel = 1;
-                }
-                let decide = pr & key::DECIDE != 0 && !inp.click;
-                if decide {
-                    action = Some(ui.confirm_sel == 0);
-                }
-            }
-            match action {
-                Some(true) => {
-                    if self.trainer_pending_backup.is_none() {
-                        self.sounds.push(Sound::Effect("SE00.WAV".into()));
-                        self.trainer_ui = Some(ui);
-                        return;
-                    }
-                    self.trainer_open = true;
-                    ui.confirm = false;
-                    ui.confirm_sel = 1;
-                    self.trainer_ui = Some(ui);
-                    self.sounds.push(Sound::Effect("SE02.WAV".into()));
-                }
-                Some(false) => {
-                    self.trainer_pending_backup = None;
-                    self.sounds.push(Sound::Effect("SE01.WAV".into()));
-                }
-                None => self.trainer_ui = Some(ui),
-            }
-            return;
-        }
-        if inp.cancel || inp.alt || inp.pressed & key::CANCEL != 0 {
+        if cancel || tap.is_some_and(|m| !inside(m, WIN) || inside(m, close_rect())) {
             self.trainer_open = false;
             self.trainer_pending_backup = None;
             self.sounds.push(Sound::Effect("SE01.WAV".into()));
             return;
         }
-        if inp.tap {
-            let Some((mx, my)) = inp.mouse else {
-                self.trainer_ui = Some(ui);
-                return;
-            };
-            if !inside((mx, my), WIN) || inside((mx, my), close_rect()) {
-                self.trainer_open = false;
-                self.trainer_pending_backup = None;
-                self.sounds.push(Sound::Effect("SE01.WAV".into()));
-                return;
-            }
-            if inside((mx, my), SEARCH) {
-                ui.searching = true;
-                self.trainer_ui = Some(ui);
-                return;
-            }
+        if let Some((mx, my)) = tap {
             if my >= TAB_Y && my < TAB_Y + TAB_H {
                 for i in 0..PAGE_COUNT {
                     if mx >= TAB_X0 + i as i32 * TAB_W && mx < TAB_X0 + (i + 1) as i32 * TAB_W {
                         ui.page = i;
+                        ui.editing = false;
+                        ui.inventory = false;
                         ui.message.clear();
                         self.sounds.push(Sound::Effect("SE00.WAV".into()));
                         break;
@@ -912,20 +1094,15 @@ impl<A: Assets> Engine<A> {
                 self.trainer_ui = Some(ui);
                 return;
             }
+            if ui.page <= PAGE_ITEM {
+                self.update_catalog(&mut ui);
+                self.trainer_ui = Some(ui);
+                return;
+            }
             if my >= ADJ_Y && my < ADJ_Y + ADJ_H {
                 for i in 0..4 {
                     if inside((mx, my), adj_rect(i)) {
                         match ui.page {
-                            PAGE_OFFICER => {
-                                let d = [-5, -1, 1, 5][i];
-                                self.trainer_officer_msg(&mut ui, d);
-                            }
-                            PAGE_ITEM => match i {
-                                0 => self.trainer_adjust_item_level(&mut ui, -1),
-                                1 => self.trainer_adjust_item_level(&mut ui, 1),
-                                2 => self.trainer_gold_msg(&mut ui, -1000),
-                                _ => self.trainer_gold_msg(&mut ui, 1000),
-                            },
                             PAGE_JOB => {
                                 let d = [-5, -1, 1, 5][i];
                                 self.trainer_job_msg(&mut ui, d);
@@ -944,25 +1121,6 @@ impl<A: Assets> Engine<A> {
             if my >= ACT_Y && my < ACT_Y + ACT_H {
                 let hit = |r: (i32, i32, i32, i32)| inside((mx, my), r);
                 match ui.page {
-                    PAGE_ITEM => {
-                        if hit(act_rect(0)) {
-                            self.trainer_item_add_msg(&mut ui);
-                            self.trainer_ui = Some(ui);
-                            return;
-                        }
-                        if hit(act_rect(1)) {
-                            self.trainer_item_remove_msg(&mut ui);
-                            self.trainer_ui = Some(ui);
-                            return;
-                        }
-                    }
-                    PAGE_JOIN => {
-                        if hit(act_rect(0)) {
-                            self.trainer_join_msg(&mut ui);
-                            self.trainer_ui = Some(ui);
-                            return;
-                        }
-                    }
                     PAGE_TERRAIN => {
                         if hit(act_rect(0)) {
                             ui.terrain_field ^= 1;
@@ -977,48 +1135,13 @@ impl<A: Assets> Engine<A> {
             // 页面内容点击
             if my >= ROW_Y {
                 match ui.page {
-                    PAGE_OFFICER => {
-                        let ids = self.trainer_officer_ids();
+                    PAGE_JOB => {
+                        let list = &mut ui.catalogs[PAGE_JOB];
                         let row = ((my - ROW_Y) / ROW_H) as usize;
                         if mx >= LIST_X && mx < LIST_X + LIST_W && row < LIST_ROWS {
-                            let top = top_of(ui.officer_sel.min(ids.len().saturating_sub(1)), ids.len(), LIST_ROWS);
-                            if top + row < ids.len() {
-                                ui.officer_sel = top + row;
-                                self.sounds.push(Sound::Effect("SE00.WAV".into()));
-                            }
-                        } else if mx >= RX && mx < RX + RW && row < OFFICER_FIELDS {
-                            ui.officer_row = row;
-                            self.sounds.push(Sound::Effect("SE00.WAV".into()));
-                        }
-                    }
-                    PAGE_ITEM => {
-                        let row = ((my - ROW_Y) / ROW_H) as usize;
-                        if mx >= LIST_X && mx < LIST_X + ITEM_LIST_W && row < LIST_ROWS {
-                            let top = top_of(ui.item_id.min(ITEM_COUNT - 1), ITEM_COUNT, LIST_ROWS);
-                            if top + row < ITEM_COUNT {
-                                ui.item_id = top + row;
-                                let max = self.trainer_item_max_level(ui.item_id as u8).max(1);
-                                ui.item_lv = ui.item_lv.clamp(1, max);
-                                self.sounds.push(Sound::Effect("SE00.WAV".into()));
-                            }
-                        } else if mx >= INV_X && mx < INV_X + INV_W && row < LIST_ROWS {
-                            let n = self.inventory.len();
-                            if n > 0 {
-                                let top = top_of(ui.inv_sel.min(n - 1), n, LIST_ROWS);
-                                if top + row < n {
-                                    ui.inv_sel = top + row;
-                                    self.sounds.push(Sound::Effect("SE00.WAV".into()));
-                                }
-                            }
-                        }
-                    }
-                    PAGE_JOB => {
-                        let n = self.trainer_job_count();
-                        let row = ((my - ROW_Y) / ROW_H) as usize;
-                        if mx >= LIST_X && mx < LIST_X + LIST_W && row < LIST_ROWS && n > 0 {
-                            let top = top_of(ui.job_sel.min(n - 1), n, LIST_ROWS);
-                            if top + row < n {
-                                ui.job_sel = top + row;
+                            if let Some(&id) = list.ids.get(list.top() + row) {
+                                ui.job_sel = id;
+                                list.select(list.top() + row);
                                 self.sounds.push(Sound::Effect("SE00.WAV".into()));
                             }
                         } else if mx >= RX && mx < RX + RW && row < JOB_FIELDS {
@@ -1036,25 +1159,15 @@ impl<A: Assets> Engine<A> {
                                 self.sounds.push(Sound::Effect("SE00.WAV".into()));
                             }
                         } else if mx >= TERRAIN_LIST_X && mx < TERRAIN_LIST_X + TERRAIN_LIST_W && row < LIST_ROWS {
-                            let top = top_of(ui.terrain_sel.min(29), 30, LIST_ROWS);
-                            if top + row < 30 {
-                                ui.terrain_sel = top + row;
+                            let list = &mut ui.catalogs[PAGE_TERRAIN];
+                            if let Some(&id) = list.ids.get(list.top() + row) {
+                                ui.terrain_sel = id;
+                                list.select(list.top() + row);
                                 if mx >= TERRAIN_LIST_X + 300 {
                                     ui.terrain_field = 1;
                                 } else if mx >= TERRAIN_LIST_X + 190 {
                                     ui.terrain_field = 0;
                                 }
-                                self.sounds.push(Sound::Effect("SE00.WAV".into()));
-                            }
-                        }
-                    }
-                    PAGE_JOIN => {
-                        let limit = self.trainer_person_limit();
-                        let row = ((my - ROW_Y) / ROW_H) as usize;
-                        if mx >= LIST_X && mx < LIST_X + 480 && row < LIST_ROWS && limit > 0 {
-                            let top = top_of(ui.join_sel.min(limit - 1), limit, LIST_ROWS);
-                            if top + row < limit {
-                                ui.join_sel = top + row;
                                 self.sounds.push(Sound::Effect("SE00.WAV".into()));
                             }
                         }
@@ -1066,6 +1179,8 @@ impl<A: Assets> Engine<A> {
             return;
         }
         if inp.pressed & key::TAB != 0 {
+            ui.editing = false;
+            ui.inventory = false;
             ui.page = (ui.page + 1) % PAGE_COUNT;
             ui.message.clear();
             self.sounds.push(Sound::Effect("SE00.WAV".into()));
@@ -1075,61 +1190,9 @@ impl<A: Assets> Engine<A> {
         let pr = inp.pressed;
         let decide = pr & key::DECIDE != 0 && !inp.click;
         match ui.page {
-            PAGE_OFFICER => {
-                let ids = self.trainer_officer_ids();
-                if !ids.is_empty() {
-                    if pr & key::UP != 0 {
-                        ui.officer_row = (ui.officer_row + OFFICER_FIELDS - 1) % OFFICER_FIELDS;
-                    }
-                    if pr & key::DOWN != 0 {
-                        ui.officer_row = (ui.officer_row + 1) % OFFICER_FIELDS;
-                    }
-                    if pr & key::PAGEUP != 0 {
-                        ui.officer_sel = (ui.officer_sel.min(ids.len() - 1) + ids.len() - 1) % ids.len();
-                    }
-                    if pr & key::PAGEDOWN != 0 {
-                        ui.officer_sel = (ui.officer_sel.min(ids.len() - 1) + 1) % ids.len();
-                    }
-                    if pr & key::LEFT != 0 {
-                        self.trainer_officer_msg(&mut ui, -1);
-                    }
-                    if pr & key::RIGHT != 0 {
-                        self.trainer_officer_msg(&mut ui, 1);
-                    }
-                }
-            }
-            PAGE_ITEM => {
-                if pr & key::UP != 0 {
-                    ui.item_id = ui.item_id.min(ITEM_COUNT - 1).saturating_sub(1);
-                    let max = self.trainer_item_max_level(ui.item_id as u8).max(1);
-                    ui.item_lv = ui.item_lv.clamp(1, max);
-                }
-                if pr & key::DOWN != 0 {
-                    ui.item_id = (ui.item_id + 1).min(ITEM_COUNT - 1);
-                    let max = self.trainer_item_max_level(ui.item_id as u8).max(1);
-                    ui.item_lv = ui.item_lv.clamp(1, max);
-                }
-                if pr & key::LEFT != 0 {
-                    self.trainer_adjust_item_level(&mut ui, -1);
-                }
-                if pr & key::RIGHT != 0 {
-                    self.trainer_adjust_item_level(&mut ui, 1);
-                }
-                if pr & key::PAGEUP != 0 {
-                    self.trainer_gold_msg(&mut ui, -1000);
-                }
-                if pr & key::PAGEDOWN != 0 {
-                    self.trainer_gold_msg(&mut ui, 1000);
-                }
-                if decide {
-                    self.trainer_item_add_msg(&mut ui);
-                }
-                if pr & key::INFO != 0 {
-                    self.trainer_item_remove_msg(&mut ui);
-                }
-            }
+            PAGE_OFFICER | PAGE_ITEM => self.update_catalog(&mut ui),
             PAGE_JOB => {
-                let n = self.trainer_job_count();
+                let n = ui.catalogs[PAGE_JOB].ids.len();
                 if n > 0 {
                     if pr & key::UP != 0 {
                         ui.job_row = (ui.job_row + JOB_FIELDS - 1) % JOB_FIELDS;
@@ -1137,11 +1200,8 @@ impl<A: Assets> Engine<A> {
                     if pr & key::DOWN != 0 {
                         ui.job_row = (ui.job_row + 1) % JOB_FIELDS;
                     }
-                    if pr & key::PAGEUP != 0 {
-                        ui.job_sel = (ui.job_sel.min(n - 1) + n - 1) % n;
-                    }
-                    if pr & key::PAGEDOWN != 0 {
-                        ui.job_sel = (ui.job_sel.min(n - 1) + 1) % n;
+                    if let Some(id) = ui.catalogs[PAGE_JOB].step(pr) {
+                        ui.job_sel = id;
                     }
                     if pr & key::LEFT != 0 {
                         self.trainer_job_msg(&mut ui, -1);
@@ -1160,11 +1220,8 @@ impl<A: Assets> Engine<A> {
                     if pr & key::DOWN != 0 {
                         ui.terrain_row = (ui.terrain_row.min(rows - 1) + 1) % rows;
                     }
-                    if pr & key::PAGEUP != 0 {
-                        ui.terrain_sel = (ui.terrain_sel.min(29) + 29) % 30;
-                    }
-                    if pr & key::PAGEDOWN != 0 {
-                        ui.terrain_sel = (ui.terrain_sel.min(29) + 1) % 30;
+                    if let Some(id) = ui.catalogs[PAGE_TERRAIN].step(pr) {
+                        ui.terrain_sel = id;
                     }
                     if pr & key::LEFT != 0 {
                         self.trainer_terrain_msg(&mut ui, -1);
@@ -1179,26 +1236,6 @@ impl<A: Assets> Engine<A> {
                     }
                 }
             }
-            PAGE_JOIN => {
-                let limit = self.trainer_person_limit();
-                if limit > 0 {
-                    if pr & key::UP != 0 {
-                        ui.join_sel = ui.join_sel.min(limit - 1).saturating_sub(1);
-                    }
-                    if pr & key::DOWN != 0 {
-                        ui.join_sel = (ui.join_sel + 1).min(limit - 1);
-                    }
-                    if pr & key::PAGEUP != 0 {
-                        ui.join_sel = ui.join_sel.saturating_sub(10);
-                    }
-                    if pr & key::PAGEDOWN != 0 {
-                        ui.join_sel = (ui.join_sel + 10).min(limit - 1);
-                    }
-                    if decide {
-                        self.trainer_join_msg(&mut ui);
-                    }
-                }
-            }
             _ => {}
         }
         self.trainer_ui = Some(ui);
@@ -1206,7 +1243,7 @@ impl<A: Assets> Engine<A> {
 
 
     pub fn render_trainer(&mut self) {
-        let Some(ui) = self.trainer_ui.clone() else { return };
+        let Some(ui) = self.trainer_ui.as_ref() else { return };
         let Some(f) = self.font.as_ref() else { return };
         let pal = self.screen.pal;
         let inp = self.input.clone();
@@ -1227,47 +1264,74 @@ impl<A: Assets> Engine<A> {
         let inventory = &self.inventory;
         let gold = self.gold;
         let inventory_len = inventory.len();
-        let mut officer_count = 0;
-        let mut officer_list: Vec<(usize, String)> = Vec::new();
-        let mut officer_view: Option<(usize, crate::officer::Officer, String)> = None;
-        let mut job_list: Vec<(usize, String)> = Vec::new();
-        let mut terrain_rows: usize = 0;
-        let mut person_limit: usize = 0;
-        match ui.page {
-            PAGE_OFFICER => {
-                let ids = self.trainer_officer_ids();
-                officer_count = ids.len();
-                let top = top_of(ui.officer_sel.min(ids.len().saturating_sub(1)), ids.len(), LIST_ROWS);
-                for &p in ids.iter().skip(top).take(LIST_ROWS) {
-                    let n = persons.get(p).map(|x| x.name.chars().filter(|c| !c.is_ascii_digit()).collect()).unwrap_or_default();
-                    officer_list.push((p, n));
+        let mut lines = Vec::new();
+        let mut dialog = None;
+        let mut restore = false;
+        if ui.page <= PAGE_ITEM && !ui.inventory {
+            let list = &ui.catalogs[ui.page];
+            if ui.editing {
+                restore = list.selected.is_some_and(|id| self.can_restore(ui, id));
+            } else {
+                for &id in list.ids.iter().skip(list.top()).take(VISIBLE) {
+                    let (name, detail, button, enabled) = if ui.page == PAGE_OFFICER {
+                        let (sum, job) = self.person_summary(id);
+                        let job = job_names.get(job as usize).map_or("未知", String::as_str);
+                        let joined = roster.contains(&id);
+                        let status = if joined { "在队" } else { "未在队" };
+                        (persons[id].name.clone(), format!("{job}  五维合计 {sum}  {status}"),
+                            if joined { "编辑" } else { "加入" }, joined || self.can_join_person(id))
+                    } else {
+                        let item = id as u8;
+                        let kind = items.get(id * 25 + 17).copied().unwrap_or(255);
+                        let cat = ITEM_FILTERS[1 + item_cat(kind) as usize];
+                        let mut effect = super::equip::extra_text(&items, item);
+                        if effect.is_empty() {
+                            effect = super::equip::effect_text(&items, item, self.trainer_item_max_level(item));
+                        }
+                        if let Some(&amount) = items.get(id * 25 + 21) {
+                            match kind {
+                                0x4b => effect = format!("经验+{amount}"),
+                                0x3f | 0x40 | 0x46..=0x4a => effect.push_str(&format!(" +{amount}")),
+                                _ => {}
+                            }
+                        }
+                        let error = self.item_error(item);
+                        let button = match error {
+                            Some("已持有该宝物") => "已持有",
+                            Some("该道具不允许添加") => "不可加",
+                            Some(_) => "已满",
+                            None => "添加",
+                        };
+                        (item_name(&items, item), format!("{cat}  {effect}"), button, error.is_none())
+                    };
+                    lines.push((id, name, detail, button, enabled));
                 }
-                if !ids.is_empty() {
-                    let sel = ui.officer_sel.min(ids.len() - 1);
-                    let p = ids[sel];
+            }
+        }
+        if let Some(action) = &ui.action {
+            dialog = Some(match action {
+                Action::Join(id) => ("确认加入队伍", self.person_label(*id), String::new()),
+                Action::Add(id, _) => ("添加装备", item_name(&items, *id),
+                    format!("本次等级 1..{}", self.trainer_item_max_level(*id))),
+                Action::Remove(index) => {
+                    let (id, lv) = inventory[*index];
+                    ("确认删除道具", format!("{} Lv{lv}", item_name(&items, id)), "删除后无法撤销".into())
+                }
+            });
+        }
+        let mut officer_view: Option<(usize, crate::officer::Officer, String)> = None;
+        let terrain_rows = self.trainer_move_rows();
+        match ui.page {
+            PAGE_OFFICER if ui.editing => {
+                if let Some(p) = ui.catalogs[PAGE_OFFICER].selected {
                     if let Some(o) = self.officers.get(&p) {
                         let job_name = job_names.get(o.job as usize).cloned().unwrap_or_else(|| format!("兵种{}", o.job));
                         officer_view = Some((p, o.clone(), job_name));
                     }
                 }
             }
-            PAGE_JOB => {
-                let n = self.trainer_job_count();
-                for j in 0..n {
-                    let name = job_names.get(j).cloned().unwrap_or_else(|| format!("兵种{j}"));
-                    job_list.push((j, name));
-                }
-            }
-            PAGE_TERRAIN => {
-                terrain_rows = self.trainer_move_rows();
-            }
-            PAGE_JOIN => {
-                person_limit = self.trainer_person_limit();
-            }
             _ => {}
         }
-        let item_id_sel = ui.item_id.min(ITEM_COUNT - 1);
-        let item_max = self.trainer_item_max_level(item_id_sel as u8).max(1);
         let terrain_sel_val = if terrain_rows > 0 && ui.terrain_sel < 30 {
             let base = ui.terrain_row.min(terrain_rows - 1) * 60 + ui.terrain_sel;
             (terrain_tab.get(base).copied().unwrap_or(10), terrain_tab.get(base + 30).copied().unwrap_or(1))
@@ -1288,9 +1352,6 @@ impl<A: Assets> Engine<A> {
         };
         draw_text(scr, f, WIN.0 + WIN.2 - 14 - text_w(status), WIN.1 + 5, status, if modified { yellow } else { white });
         for (i, label) in PAGE_LABELS.iter().enumerate() {
-            if ui.confirm {
-                break;
-            }
             let x = TAB_X0 + i as i32 * TAB_W;
             if i == ui.page {
                 scr.fill(x, TAB_Y, TAB_W - 4, TAB_H, sel_bg);
@@ -1302,57 +1363,12 @@ impl<A: Assets> Engine<A> {
             let c = if i == ui.page { white } else { TEXT };
             draw_text(scr, f, x + (TAB_W - 4 - text_w(label)) / 2, TAB_Y + 4, label, c);
         }
-        if ui.confirm {
-            frame_box(scr, CONFIRM.0, CONFIRM.1, CONFIRM.2, CONFIRM.3);
-            scr.fill(CONFIRM.0 + 2, CONFIRM.1 + 2, CONFIRM.2 - 4, 20, navy);
-            draw_text(scr, f, CONFIRM.0 + 12, CONFIRM.1 + 5, "警告：开启金手指", white);
-            if self.trainer_pending_backup.is_none() {
-                draw_text(scr, f, CONFIRM.0 + 14, CONFIRM.1 + 230, "当前无法备份，请返回本阵后重试。", dark);
-            }
-            for (i, line) in CONFIRM_LINES.iter().enumerate() {
-                draw_text(scr, f, CONFIRM.0 + 14, CONFIRM.1 + 36 + i as i32 * 24, line, TEXT);
-            }
-            let selected = confirm_rect(ui.confirm_sel);
-            scr.fill(selected.0 - 2, selected.1 - 2, selected.2 + 4, selected.3 + 4, navy);
-            draw_button(
-                scr,
-                f,
-                confirm_rect(0),
-                "确认打开",
-                self.trainer_pending_backup.is_some(),
-                ui.confirm_sel == 0 || hover_m.is_some_and(|m| inside(m, confirm_rect(0))),
-                hc,
-            );
-            draw_button(
-                scr,
-                f,
-                confirm_rect(1),
-                "取消",
-                true,
-                ui.confirm_sel == 1 || hover_m.is_some_and(|m| inside(m, confirm_rect(1))),
-                hc,
-            );
-            return;
-        }
-        draw_button(scr, f, SEARCH, "搜索", true, hover_m.is_some_and(|m| inside(m, SEARCH)), hc);
         match ui.page {
-            PAGE_OFFICER => {
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("已加入武将（{}）", officer_count), navy);
-                if officer_count == 0 {
-                    draw_text(scr, f, LIST_X, ROW_Y, "（无）", dark);
-                } else {
-                    let sel = ui.officer_sel.min(officer_count - 1);
-                    let top = top_of(sel, officer_count, LIST_ROWS);
-                    for (row, (id, name)) in officer_list.iter().enumerate() {
-                        let k = top + row;
-                        let y = ROW_Y + row as i32 * ROW_H;
-                        if k == sel {
-                            scr.fill(LIST_X - 2, y - 1, LIST_W - 2, ROW_H, sel_bg);
-                        }
-                        draw_text(scr, f, LIST_X, y, &format!("{id:>3} {name}"), if k == sel { white } else { TEXT });
-                    }
-                }
-                scr.fill(RX - 10, ROW_Y - 4, 1, 300, dark);
+            PAGE_OFFICER if ui.editing => {
+                draw_text(scr, f, LIST_X, 90, "基础值决定成长", navy);
+                draw_text(scr, f, LIST_X, 114, "括号内为面板值", navy);
+                draw_text(scr, f, LIST_X, 150, "有效值为当前能力", navy);
+                draw_text(scr, f, LIST_X, 174, "未计装备加成", navy);
                 if let Some((p, o, job_name)) = &officer_view {
                     let vals: [String; OFFICER_FIELDS] = [
                         format!("{}（{}）", o.base[0], o.base[0] as u16 * 2),
@@ -1371,7 +1387,7 @@ impl<A: Assets> Engine<A> {
                         format!("{}", o.max_mp),
                     ];
                     let ranges = ["0..50", "0..50", "0..50", "0..50", "0..50", "0..255", "0..255", "0..255", "0..255", "0..255", "1..50", "兵种表", "1..500", "0..250"];
-                    draw_text(scr, f, RX, ROW_Y - 20, &format!("武将 {p}  属性"), navy);
+                    draw_text(scr, f, RX, ROW_Y - 20, &format!("人物 {p}  {}", persons[*p].name), navy);
                     for row in 0..OFFICER_FIELDS {
                         let y = ROW_Y + row as i32 * ROW_H;
                         let selected = row == ui.officer_row.min(OFFICER_FIELDS - 1);
@@ -1385,53 +1401,56 @@ impl<A: Assets> Engine<A> {
                     }
                 }
             }
-            PAGE_ITEM => {
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("道具一览（0..{}）", ITEM_COUNT - 1), navy);
-                draw_text(scr, f, INV_X, ROW_Y - 20, &format!("持有道具 {inventory_len}/{STORE_MAX}   金钱 {gold}"), navy);
-                let id = item_id_sel;
-                let top = top_of(id, ITEM_COUNT, LIST_ROWS);
-                for row in 0..LIST_ROWS.min(ITEM_COUNT.saturating_sub(top)) {
-                    let k = top + row;
-                    let y = ROW_Y + row as i32 * ROW_H;
-                    if k == id {
-                        scr.fill(LIST_X - 2, y - 1, ITEM_LIST_W - 2, ROW_H, sel_bg);
-                    }
-                    let nm = item_name(&items, k as u8);
-                    let label = format!("{:>3} {}", k, nm);
-                    draw_text(scr, f, LIST_X, y, &label, if k == id { white } else { TEXT });
-                }
-                draw_text(scr, f, LIST_X, MSG_Y - 18, &format!("选择：{} Lv{}/{} 类别{}", item_name(&items, id as u8), ui.item_lv.clamp(1, item_max), item_max, item_cat(items.get(id * 25 + 17).copied().unwrap_or(0xFF))), navy);
-                scr.fill(INV_X - 6, ROW_Y - 4, 1, 290, dark);
-                if inventory.is_empty() {
-                    draw_text(scr, f, INV_X, ROW_Y, "（无）", dark);
-                } else {
-                    let sel = ui.inv_sel.min(inventory.len() - 1);
-                    let top = top_of(sel, inventory.len(), LIST_ROWS);
-                    for row in 0..LIST_ROWS.min(inventory.len().saturating_sub(top)) {
-                        let k = top + row;
-                        let y = ROW_Y + row as i32 * ROW_H;
-                        if k == sel {
-                            scr.fill(INV_X - 2, y - 1, INV_W, ROW_H, sel_bg);
-                        }
-                        let (iid, ilv) = inventory[k];
-                        let label = format!("{:>3} {} Lv{}", iid, item_name(&items, iid), ilv);
-                        draw_text(scr, f, INV_X, y, &label, if k == sel { white } else { TEXT });
-                    }
+            PAGE_ITEM if ui.inventory => {
+                draw_text(scr, f, LIST_X, 78, &format!("仓库 {inventory_len}/200"), navy);
+                let top = top_of(ui.inv_sel, inventory_len, VISIBLE);
+                for (row, &(id, lv)) in inventory.iter().skip(top).take(VISIBLE).enumerate() {
+                    let y = LIST_START + row as i32 * LINE;
+                    let selected = top + row == ui.inv_sel;
+                    if selected { scr.fill(LIST_X, y, 536, LINE, sel_bg); }
+                    draw_text(scr, f, LIST_X + 4, y + 5, &format!("{id:>3}  {} Lv{lv}", item_name(&items, id)),
+                        if selected { white } else { TEXT });
                 }
             }
+            PAGE_OFFICER | PAGE_ITEM => {
+                let list = &ui.catalogs[ui.page];
+                let filters = if ui.page == PAGE_OFFICER { PERSON_FILTERS } else { ITEM_FILTERS };
+                for (i, label) in filters.iter().enumerate() {
+                    let r = filter_rect(i);
+                    draw_button(scr, f, r, label, true, hover_m.is_some_and(|m| inside(m, r)), hc);
+                    if list.filter == i {
+                        scr.fill(r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4, navy);
+                        draw_text(scr, f, r.0 + (r.2 - text_w(label)) / 2, r.1 + 5, label, white);
+                    }
+                }
+                if lines.is_empty() {
+                    draw_text(scr, f, LIST_X, 134, "没有匹配项，请调整搜索或筛选", navy);
+                }
+                for (row, (id, name, detail, button, enabled)) in lines.iter().enumerate() {
+                    let y = LIST_START + row as i32 * LINE;
+                    let selected = list.selected == Some(*id);
+                    if selected { scr.fill(LIST_X, y, 536, LINE, sel_bg); }
+                    let color = if selected { white } else { TEXT };
+                    draw_text(scr, f, LIST_X + 4, y + 5, &format!("{id:>3}"), color);
+                    draw_text(scr, f, 90, y + 5, name, color);
+                    draw_text(scr, f, 224, y + 5, detail, color);
+                    let r = row_button(row);
+                    draw_button(scr, f, r, button, *enabled, hover_m.is_some_and(|m| inside(m, r)), hc);
+                }
+                draw_text(scr, f, LIST_X, 411, &format!("{} / {}", list.position(list.selected).map_or(0, |v| v + 1), list.ids.len()), navy);
+            }
             PAGE_JOB => {
-                let n = jobs_snapshot.len() / 27;
+                let list = &ui.catalogs[PAGE_JOB];
+                let n = list.ids.len();
                 draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("兵种（{}）", n), navy);
                 if n > 0 {
-                    let sel = ui.job_sel.min(n - 1);
-                    let top = top_of(sel, n, LIST_ROWS);
-                    for row in 0..LIST_ROWS.min(n.saturating_sub(top)) {
-                        let k = top + row;
+                    let sel = ui.job_sel;
+                    for (row, &k) in list.ids.iter().skip(list.top()).take(LIST_ROWS).enumerate() {
                         let y = ROW_Y + row as i32 * ROW_H;
                         if k == sel {
                             scr.fill(LIST_X - 2, y - 1, LIST_W - 2, ROW_H, sel_bg);
                         }
-                        let label = format!("{:>2} {}", k, job_list[k].1);
+                        let label = format!("{:>2} {}", k, job_name_of(k));
                         draw_text(scr, f, LIST_X, y, &label, if k == sel { white } else { TEXT });
                     }
                     let job = sel;
@@ -1441,6 +1460,7 @@ impl<A: Assets> Engine<A> {
                         jobs_snapshot.get(job * 27 + off).copied().unwrap_or(0)
                     };
                     draw_text(scr, f, RX, ROW_Y - 20, &format!("兵种 {job} 成长设定"), navy);
+                    draw_text(scr, f, RX, 300, "成长档 0=-  1=C  2=B  3=A  4=S", navy);
                     let ranges = ["0..4", "0..4", "0..4", "0..4", "0..4", "0..10", "0..10", "1..10"];
                     for i in 0..JOB_FIELDS {
                         let y = ROW_Y + i as i32 * ROW_H;
@@ -1456,7 +1476,7 @@ impl<A: Assets> Engine<A> {
                 }
             }
             PAGE_TERRAIN => {
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("地形适性类型（{}）", terrain_rows), navy);
+                draw_text(scr, f, LIST_X, ROW_Y - 20, "选择兵种", navy);
                 if terrain_rows > 0 {
                     let rowsel = ui.terrain_row.min(terrain_rows - 1);
                     let top = top_of(rowsel, terrain_rows, LIST_ROWS);
@@ -1471,12 +1491,11 @@ impl<A: Assets> Engine<A> {
                         draw_text(scr, f, LIST_X, y, &format!("{:>2} {}", k, label), if k == rowsel { white } else { TEXT });
                     }
                     let tsel = ui.terrain_sel.min(29);
-                    let ttop = top_of(tsel, 30, LIST_ROWS);
-                    draw_text(scr, f, TERRAIN_LIST_X, ROW_Y - 20, &format!("类型 {rowsel}"), navy);
+                    let list = &ui.catalogs[PAGE_TERRAIN];
+                    draw_text(scr, f, TERRAIN_LIST_X, ROW_Y - 20, "选择地形", navy);
                     draw_text(scr, f, TERRAIN_LIST_X + 190, ROW_Y - 20, "效果", if ui.terrain_field == 0 { yellow } else { dark });
                     draw_text(scr, f, TERRAIN_LIST_X + 300, ROW_Y - 20, "消耗", if ui.terrain_field == 1 { yellow } else { dark });
-                    for row in 0..LIST_ROWS.min(30usize.saturating_sub(ttop)) {
-                        let k = ttop + row;
+                    for (row, &k) in list.ids.iter().skip(list.top()).take(LIST_ROWS).enumerate() {
                         let y = ROW_Y + row as i32 * ROW_H;
                         if k == tsel {
                             scr.fill(TERRAIN_LIST_X - 2, y - 1, TERRAIN_LIST_W, ROW_H, sel_bg);
@@ -1491,69 +1510,71 @@ impl<A: Assets> Engine<A> {
                         let ct = if cost == 0xFF { "×".to_string() } else { format!("{cost}") };
                         draw_text(scr, f, TERRAIN_LIST_X + 300, y, &ct, if k == tsel && ui.terrain_field == 1 { yellow } else { c });
                     }
-                    draw_text(scr, f, LIST_X, MSG_Y - 18, &format!("当前：效果 {}% 消耗 {}（不可通行=×）", terrain_sel_val.0 as i32 * 10, if terrain_sel_val.1 == 0xFF { "×".to_string() } else { terrain_sel_val.1.to_string() }), navy);
-                }
-            }
-            PAGE_JOIN => {
-                draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("人物加入（0..{}）", person_limit.saturating_sub(1)), navy);
-                if person_limit > 0 {
-                    let sel = ui.join_sel.min(person_limit - 1);
-                    let top = top_of(sel, person_limit, LIST_ROWS);
-                    for row in 0..LIST_ROWS.min(person_limit.saturating_sub(top)) {
-                        let k = top + row;
-                        let y = ROW_Y + row as i32 * ROW_H;
-                        if k == sel {
-                            scr.fill(LIST_X - 2, y - 1, 470, ROW_H, sel_bg);
-                        }
-                        let nm = persons.get(k).map(|x| x.name.clone()).unwrap_or_default();
-                        let job = persons.get(k).map(|x| x.job).unwrap_or(0);
-                        let jn = job_name_of(job as usize);
-                        let st = if roster.contains(&k) { "在队" } else { "未加入" };
-                        let label = format!("{:>3} {}  {}  {}", k, nm, jn, st);
-                        draw_text(scr, f, LIST_X, y, &label, if k == sel { white } else { TEXT });
+                    if !list.ids.is_empty() {
+                        let job = job_name_of(if rowsel < 13 { rowsel * 3 } else { 0x1A + rowsel });
+                        let terrain = terrain_names.get(tsel).map_or("地形", String::as_str);
+                        let cost = if terrain_sel_val.1 == 0xFF { "×".into() } else { terrain_sel_val.1.to_string() };
+                        let result = format!("{job} / {terrain}  效果 {}%  消耗 {cost}（×不可通行）", terrain_sel_val.0 as i32 * 10);
+                        draw_text(scr, f, LIST_X, MSG_Y - 18, &result, navy);
                     }
                 }
             }
             _ => {}
         }
-        if !ui.message.is_empty() {
-            draw_text(scr, f, LIST_X, MSG_Y, &ui.message, dark);
+        if ui.page >= PAGE_JOB && ui.catalogs[ui.page].ids.is_empty() {
+            draw_text(scr, f, if ui.page == PAGE_JOB { LIST_X } else { TERRAIN_LIST_X }, 104, "没有匹配项", navy);
         }
-        let adj_labels: [&str; 4] = match ui.page {
-            PAGE_ITEM => ["等级-1", "等级+1", "金钱-1000", "金钱+1000"],
-            PAGE_JOIN => ["", "", "", ""],
-            _ => ["-5", "-1", "+1", "+5"],
-        };
-        if ui.page != PAGE_JOIN {
-            for i in 0..4 {
+        if !ui.message.is_empty() && dialog.is_none() {
+            scr.fill(LIST_X, MSG_Y - 4, 536, 24, navy);
+            draw_text(scr, f, LIST_X + 6, MSG_Y, &ui.message, yellow);
+        }
+        if ui.editing || ui.page >= PAGE_JOB {
+            for (i, label) in ["-5", "-1", "+1", "+5"].iter().enumerate() {
                 let r = adj_rect(i);
-                draw_button(scr, f, r, adj_labels[i], true, hover_m.is_some_and(|m| inside(m, r)), hc);
+                draw_button(scr, f, r, label, true, hover_m.is_some_and(|m| inside(m, r)), hc);
             }
         }
-        match ui.page {
-            PAGE_ITEM => {
-                draw_button(scr, f, act_rect(0), "添加", true, hover_m.is_some_and(|m| inside(m, act_rect(0))), hc);
+        if ui.editing {
+            draw_button(scr, f, act_rect(0), "还原", restore, hover_m.is_some_and(|m| inside(m, act_rect(0))), hc);
+            draw_button(scr, f, act_rect(1), "列表", true, hover_m.is_some_and(|m| inside(m, act_rect(1))), hc);
+        } else if ui.page == PAGE_ITEM {
+            draw_text(scr, f, RX, 412, &format!("金钱 {gold}"), navy);
+            for (i, label) in [(2, "金钱-1000"), (3, "金钱+1000")] {
+                let r = adj_rect(i);
+                draw_button(scr, f, r, label, true, hover_m.is_some_and(|m| inside(m, r)), hc);
+            }
+            draw_button(scr, f, act_rect(0), if ui.inventory { "道具列表" } else { "库存" }, true, hover_m.is_some_and(|m| inside(m, act_rect(0))), hc);
+            if ui.inventory {
                 draw_button(scr, f, act_rect(1), "删除", inventory_len > 0, hover_m.is_some_and(|m| inside(m, act_rect(1))), hc);
             }
-            PAGE_JOIN => {
-                draw_button(scr, f, act_rect(0), "加入", person_limit > 0, hover_m.is_some_and(|m| inside(m, act_rect(0))), hc);
-            }
-            PAGE_TERRAIN => {
-                let lbl = if ui.terrain_field == 0 { "切换：效果" } else { "切换：消耗" };
-                draw_button(scr, f, act_rect(0), lbl, terrain_rows > 0, hover_m.is_some_and(|m| inside(m, act_rect(0))), hc);
-            }
-            _ => {}
+        } else if ui.page == PAGE_TERRAIN {
+            let lbl = if ui.terrain_field == 0 { "切换：效果" } else { "切换：消耗" };
+            draw_button(scr, f, act_rect(0), lbl, terrain_rows > 0, hover_m.is_some_and(|m| inside(m, act_rect(0))), hc);
         }
         let cr = close_rect();
         draw_button(scr, f, cr, "返回", true, hover_m.is_some_and(|m| inside(m, cr)), hc);
         let footer = match ui.page {
-            PAGE_ITEM => "上下选道具 左右等级",
             PAGE_JOB => "Tab切换 翻页换兵种",
             PAGE_TERRAIN => "Tab切换 翻页选地形",
-            PAGE_JOIN => "上下选人 回车加入",
-            _ => "Tab切换 翻页换人",
+            _ if ui.editing => "上下选项 左右调整",
+            _ => "上下选择 回车操作",
         };
         draw_text(scr, f, WIN.0 + 10, ACT_Y + 6, footer, dark);
+        if let Some((title, description, hint)) = dialog {
+            frame_box(scr, FORM.0, FORM.1, FORM.2, FORM.3);
+            scr.fill(FORM.0 + 2, FORM.1 + 2, FORM.2 - 4, 24, navy);
+            draw_text(scr, f, 144, 149, title, white);
+            draw_text(scr, f, 144, 184, &description, TEXT);
+            draw_text(scr, f, 144, 216, &hint, navy);
+            if !ui.message.is_empty() {
+                scr.fill(144, 250, 352, 24, navy);
+                draw_text(scr, f, 150, 254, &ui.message, yellow);
+            }
+            for (i, (r, label)) in [(ACCEPT, "确认"), (CANCEL, "取消")].into_iter().enumerate() {
+                if ui.confirm_sel == i { scr.fill(r.0 - 2, r.1 - 2, r.2 + 4, r.3 + 4, navy); }
+                draw_button(scr, f, r, label, true, hover_m.is_some_and(|m| inside(m, r)), hc);
+            }
+        }
     }
 }
 
@@ -1616,30 +1637,13 @@ mod tests {
         }
     }
 
-    fn click_trainer_confirm(e: &mut Engine<DirAssets>, ok: bool) {
-        let r = confirm_rect(if ok { 0 } else { 1 });
-        e.input = Input { tap: true, mouse: Some((r.0 + r.2 / 2, r.1 + r.3 / 2)), ..Default::default() };
-        e.update_trainer();
-    }
-
     #[test]
-    fn trainer_is_off_by_default_and_entry_needs_pref_or_modification() {
+    fn trainer_requires_savable_camp_and_actual_change_to_lock() {
         let Some(mut e) = data_engine() else { return };
         add_roster(&mut e, &[0]);
-        assert!(!e.trainer_on);
-        assert!(!e.trainer_pref);
-        assert!(!e.trainer_available());
-        e.open_trainer();
-        assert!(e.trainer_ui.is_none(), "未修改且偏好关时不能打开入口");
-        e.trainer_pref = true;
-        assert!(e.trainer_available());
-        e.open_trainer();
-        assert!(e.trainer_ui.is_some());
-        assert!(!e.trainer_on, "只打开入口不算修改");
-        e.input = Input { cancel: true, ..Default::default() };
-        e.update_trainer();
-        assert!(e.trainer_ui.is_none());
-        assert!(!e.trainer_on);
+        assert!(!e.can_open_trainer());
+        assert!(!e.open_trainer());
+        assert!(e.trainer_ui.is_none() && e.trainer_pending_backup.is_none());
         let base0 = e.officers[&0].base[0];
         let attack = e.officers[&0].value(&e.items, 0);
         assert!(!e.trainer_set_officer_base(0, 0, base0 as i32), "写回原值不算修改");
@@ -1648,8 +1652,8 @@ mod tests {
         assert!(e.trainer_on);
         assert_eq!(e.officers[&0].base[0], base0 + 1);
         assert_eq!(e.officers[&0].value(&e.items, 0), attack + 1);
-        e.trainer_pref = false;
-        assert!(e.trainer_available(), "已修改存档不受宿主偏好关闭影响");
+        assert!(!e.can_open_trainer());
+        assert!(!e.open_trainer());
     }
 
     #[test]
@@ -1657,28 +1661,13 @@ mod tests {
         let Some(mut e) = data_engine() else { return };
         add_roster(&mut e, &[0]);
         e.open_camp(1);
-        e.trainer_pref = true;
         let base0 = e.officers[&0].base[0];
-
-        // 第一次打开先出确认；默认焦点在取消，直接确认键不会打开
-        e.open_trainer();
-        assert!(e.trainer_ui.as_ref().is_some_and(|ui| ui.confirm && ui.confirm_sel == 1));
-        assert!(!e.trainer_open && !e.trainer_on);
-        e.input = Input { pressed: key::DECIDE, ..Default::default() };
-        e.update_trainer();
-        assert!(e.trainer_ui.is_none(), "默认取消必须生效");
-        assert!(!e.trainer_open && !e.trainer_on && e.trainer_backup_out.is_none());
-
-        // 取消按钮同样不打开
-        e.open_trainer();
-        click_trainer_confirm(&mut e, false);
-        assert!(e.trainer_ui.is_none());
-        assert!(!e.trainer_open && e.trainer_backup_out.is_none());
-
-        // 确认打开但未修改：可关闭回关，且尚未产生备份事件
-        e.open_trainer();
+        let original = e.quick_save().unwrap();
+        assert!(e.can_open_trainer());
+        assert!(e.open_trainer());
+        assert!(e.trainer_input().is_some());
+        assert!(!e.open_trainer());
         assert!(e.trainer_pending_backup.is_some(), "打开时先暂存修改前存档");
-        click_trainer_confirm(&mut e, true);
         assert!(e.trainer_open && !e.trainer_on);
         assert!(e.trainer_backup_out.is_none(), "未修改不产生备份");
         e.input = Input { cancel: true, ..Default::default() };
@@ -1686,19 +1675,18 @@ mod tests {
         assert!(e.trainer_ui.is_none());
         assert!(!e.trainer_open && !e.trainer_on, "未修改可关闭回原版状态");
         assert!(e.trainer_backup_out.is_none());
-        assert!(e.trainer_available(), "宿主偏好仍开启时保留未修改的入口（显示为关）");
+        assert_eq!(e.quick_save().unwrap(), original);
 
         e.update_camp();
         assert!(e.camp_snap.is_some());
         // 再次确认并实际修改：自动锁定为开，并发出修改前存档备份
-        e.open_trainer();
-        click_trainer_confirm(&mut e, true);
+        assert!(e.open_trainer());
         assert!(e.trainer_set_officer_base(0, 0, base0 as i32 + 1));
         assert!(e.trainer_on);
         assert!(e.camp_snap.is_none());
         let backup = e.trainer_backup_out.take().expect("首次修改必须发出备份");
         assert!(backup.starts_with('{') && !backup.contains("\"trainer\""), "备份应是修改前的原版中途存档");
-        // 关闭窗口后仍锁定；重新打开直接进入，不再要求确认
+        // 关闭窗口后仍锁定；设置确认后直接进入
         e.input = Input { cancel: true, ..Default::default() };
         e.update_trainer();
         assert!(e.trainer_ui.is_none() && e.trainer_on && !e.trainer_open);
@@ -1706,9 +1694,9 @@ mod tests {
         e.update_camp();
         let regroup = &e.camp_snap.as_ref().unwrap().1;
         assert!(regroup.contains(r#""trainer""#));
-        assert!(e.trainer_available());
-        e.open_trainer();
-        assert!(e.trainer_ui.as_ref().is_some_and(|ui| !ui.confirm));
+        assert!(e.can_open_trainer());
+        assert!(e.open_trainer());
+        assert!(e.trainer_input().is_some() && e.trainer_pending_backup.is_none());
         e.input = Input { cancel: true, ..Default::default() };
         e.update_trainer();
 
@@ -1731,27 +1719,46 @@ mod tests {
     }
 
     #[test]
-    fn trainer_menu_dispatch_and_pointer_cancel() {
+    fn camp_menu_clicks_missed_treasures_and_sortie_in_both_modes() {
         for merit in [false, true] {
-            let mut e = Engine::new(DirAssets::new(data_dir()));
+            let Some(mut e) = data_engine() else { return };
+            add_roster(&mut e, &[0, 1, 2]);
             e.merit_mode = merit;
-            e.trainer_pref = true;
+            e.open_camp(1);
+            e.camp.as_mut().unwrap().depart = Some(0);
+            for y in [390, 418] {
+                e.open_menu();
+                e.update_camp();
+                e.input = Input { tap: true, mouse: Some((320, y)), ..Default::default() };
+                e.update_camp();
+                assert!(!e.can_open_trainer());
+                if y == 390 {
+                    assert!(matches!(e.camp.as_ref().unwrap().view, super::super::camp::CampView::Missed(..)));
+                    e.input = Input { pressed: key::CANCEL, ..Default::default() };
+                    e.update_camp();
+                    e.input = Input::default();
+                }
+            }
+            assert!(e.sortie_ui.is_some());
+        }
+    }
+
+    #[test]
+    fn trainer_menu_has_no_trainer_row_and_pointer_cancel_works() {
+        for merit in [false, true] {
+            let Some(mut e) = data_engine() else { return };
+            e.merit_mode = merit;
             e.open_camp(1);
             e.open_menu();
             e.update_camp();
             let row = 10 + i32::from(merit);
-            let mouse = Some((310, 120 - 20 * i32::from(merit) + 32 + row * 28 + 8));
-            e.set_input(key::DECIDE, mouse, true);
-            e.update_camp();
-            assert!(e.trainer_ui.is_none());
+            let mouse = Some((310, 120 + 32 + row * 28 + 8));
             e.set_input(0, mouse, false);
             e.set_pointer_events(true, false);
             e.update_camp();
-            assert!(e.trainer_ui.is_some() && e.merit_ui.is_none());
-            assert!(e.trainer_ui.as_ref().unwrap().confirm, "首次打开先确认");
+            assert!(e.trainer_ui.is_none() && e.merit_ui.is_none());
+            assert!(e.open_trainer());
             assert!(!e.can_quick_save() && !e.can_open_menu());
-            click_trainer_confirm(&mut e, true);
-            assert!(e.trainer_open && !e.trainer_on);
             e.set_input(key::TAB, mouse, false);
             e.update_trainer();
             assert_eq!(e.trainer_ui.as_ref().unwrap().page, PAGE_ITEM);
@@ -1868,17 +1875,14 @@ mod tests {
         e.equip_ui.as_mut().unwrap().top = STORE_MAX - 10;
         e.render_equip();
         e.equip_ui = None;
-        e.open_trainer();
-        for page in 0..5 {
+        e.open_camp(1);
+        assert!(e.open_trainer());
+        for page in 0..PAGE_COUNT {
             let ui = e.trainer_ui.as_mut().unwrap();
             ui.page = page;
-            ui.officer_sel = recruited - 1;
-            ui.join_sel = 511;
             ui.inv_sel = STORE_MAX - 1;
-            ui.searching = true;
-            let rows = e.trainer_search("");
-            assert!(!rows.is_empty());
-            e.trainer_search_finish(None);
+            ui.catalogs[PAGE_OFFICER].filter = 2;
+            e.trainer_set_input(String::new());
             e.render_trainer();
         }
         eprintln!("recruited={recruited} items={} add={add_time:?} quick={} snapshot={} views={:?}", e.inventory.len(), raw.len(), snapshot.len(), start.elapsed());
@@ -1958,7 +1962,7 @@ mod tests {
         assert_eq!(fresh.jobs, e.jobs);
         assert_eq!(fresh.terrain_tab, e.terrain_tab);
         assert!(fresh.officers[&119].trainer_exp);
-        assert!(fresh.trainer_available() && !fresh.trainer_pref);
+        assert!(fresh.trainer_on);
         assert!(fresh.restore(&stage));
         assert!(fresh.load_base());
         assert_eq!(fresh.officers[&0].weapon, Some((25, 3)));
@@ -2418,91 +2422,191 @@ mod tests {
     }
 
     #[test]
-    fn trainer_search_selects_by_id_without_editing_or_saving() {
+    fn trainer_person_search_sort_and_confirm() {
         let Some(mut e) = data_engine() else { return };
-        add_roster(&mut e, &[0, 3]);
+        add_roster(&mut e, &[0, 1, 2]);
+        e.roster.truncate(1);
+        e.officers.get_mut(&1).unwrap().base = [50; 5];
+        e.officers.get_mut(&2).unwrap().base = [50; 5];
+        e.officers.get_mut(&0).unwrap().base = [50; 5];
+        e.officers.get_mut(&1).unwrap().stats[0] = 222;
+        e.trainer_on = true;
         e.open_camp(1);
-        e.trainer_pref = true;
-        let before = e.quick_save().unwrap();
-        e.open_trainer();
-        click_trainer_confirm(&mut e, true);
-        for (page, id) in [(PAGE_OFFICER, 3), (PAGE_ITEM, 22), (PAGE_JOB, 12), (PAGE_TERRAIN, 7), (PAGE_JOIN, 119)] {
-            e.trainer_ui.as_mut().unwrap().page = page;
-            e.input = Input { tap: true, mouse: Some((560, 56)), ..Default::default() };
-            e.update_trainer();
-            let all = e.trainer_search("");
-            let name = all.iter().find(|x| x.0 == id).unwrap().1.clone();
-            assert_eq!(e.trainer_search(&format!(" 0{id} ")), vec![(id, name.clone())]);
-            assert!(e.trainer_search(&name).contains(&(id, name)));
-            assert!(e.trainer_search("无匹配结果999").is_empty());
-            e.input = Input { pressed: key::DECIDE | key::RIGHT | key::TAB, ..Default::default() };
-            e.update_trainer();
-            assert_eq!(e.trainer_search(" "), all);
-            e.trainer_search_finish(Some(id));
-            let ui = e.trainer_ui.as_ref().unwrap();
-            assert_eq!(ui.page, page);
-            assert!(!ui.searching);
-            assert_eq!([e.trainer_officer_ids()[ui.officer_sel], ui.item_id, ui.job_sel, ui.terrain_sel, ui.join_sel][page], id);
-        }
-        assert!(!e.trainer_on && e.trainer_backup_out.is_none());
-        e.input = Input { pressed: key::CANCEL, ..Default::default() };
+        assert!(e.open_trainer());
+        let ui = e.trainer_ui.as_mut().unwrap();
+        assert!(!ui.catalogs[0].ids.contains(&0));
+        ui.catalogs[0].filter = 1;
+        e.trainer_set_input(String::new());
+        let ids = &e.trainer_ui.as_ref().unwrap().catalogs[0].ids;
+        assert_eq!(ids.len(), 512);
+        assert_eq!(&ids[..3], &[1, 2, 0]);
+        assert_eq!(e.person_summary(1).0, 500);
+        assert!(ids.windows(2).all(|pair| e.person_summary(pair[0]).0 >= e.person_summary(pair[1]).0));
+        for _ in 0..3 { press(&mut e, key::PAGEDOWN); }
+        let before = &e.trainer_ui.as_ref().unwrap().catalogs[0];
+        let anchor = (before.selected, before.first);
+        e.trainer_set_input("没有匹配".into());
+        e.trainer_set_input(String::new());
+        let after = &e.trainer_ui.as_ref().unwrap().catalogs[0];
+        assert_eq!((after.selected, after.first), anchor);
+        e.trainer_set_input("001".into());
+        press(&mut e, key::DECIDE);
+        assert!(matches!(e.trainer_ui.as_ref().unwrap().action, Some(Action::Join(1))));
+        press(&mut e, key::DECIDE);
+        assert!(!e.roster.contains(&1));
+        press(&mut e, key::DECIDE);
+        tap(&mut e, ACCEPT);
+        assert!(e.roster.contains(&1));
+        assert_eq!(e.officers[&1].stats[0], 222);
+        assert_eq!(e.trainer_input(), Some((false, "001")));
+        press(&mut e, key::DECIDE);
+        assert!(e.trainer_ui.as_ref().unwrap().editing);
+    }
+
+    fn press(e: &mut Engine<DirAssets>, key: u32) {
+        e.input = Input { pressed: key, ..Default::default() };
         e.update_trainer();
-        assert_eq!(e.quick_save().unwrap(), before);
+    }
+
+    fn tap(e: &mut Engine<DirAssets>, r: (i32, i32, i32, i32)) {
+        e.input = Input { tap: true, mouse: Some((r.0 + 4, r.1 + 4)), ..Default::default() };
+        e.update_trainer();
     }
 
     #[test]
-    fn trainer_ui_keyboard_and_mouse_edit_and_render_all_pages() {
+    fn trainer_restore_existing_and_new_person() {
+        for merit in [false, true] {
+            let Some(mut e) = data_engine() else { return };
+            add_roster(&mut e, &[0]);
+            e.merit_mode = merit;
+            e.trainer_on = true;
+            e.open_camp(1);
+            assert!(e.open_trainer());
+            e.trainer_set_input("119".into());
+            tap(&mut e, row_button(0));
+            tap(&mut e, ACCEPT);
+            assert!(e.roster.contains(&119));
+            assert!(e.trainer_ui.as_ref().unwrap().catalogs[0].ids.is_empty());
+            tap(&mut e, filter_rect(2));
+            for id in [0, 119] {
+                e.trainer_set_input(id.to_string());
+                tap(&mut e, row_button(0));
+                let old = e.officers[&id].clone();
+                press(&mut e, key::RIGHT);
+                e.trainer_set_officer_level(id, 37);
+                e.trainer_set_officer_job(id, 4);
+                e.trainer_set_officer_max_hp(id, 499);
+                e.trainer_set_officer_max_mp(id, 242);
+                e.trainer_set_officer_stat(id, 3, 211);
+                e.officers.get_mut(&id).unwrap().exp = 41;
+                assert!(e.can_restore(e.trainer_ui.as_ref().unwrap(), id));
+                tap(&mut e, act_rect(0));
+                let o = &e.officers[&id];
+                assert_eq!((o.base, o.stats, o.job, o.level, o.max_hp, o.max_mp),
+                    (old.base, old.stats, old.job, old.level, old.max_hp, old.max_mp));
+                assert_eq!(o.exp, 41);
+                assert!(e.roster.contains(&id) && e.trainer_on);
+                assert!(!e.can_restore(e.trainer_ui.as_ref().unwrap(), id));
+                press(&mut e, key::CANCEL);
+            }
+        }
+    }
+
+    #[test]
+    fn trainer_job_and_terrain_search_preserves_ids() {
         let Some(mut e) = data_engine() else { return };
-        add_roster(&mut e, &[0]);
-        e.trainer_pref = true;
+        e.trainer_on = true;
         e.open_camp(1);
-        e.open_trainer();
-        assert!(e.trainer_ui.is_some());
-        assert!(e.trainer_ui.as_ref().unwrap().confirm, "首次打开先确认");
-        click_trainer_confirm(&mut e, true);
-        assert!(e.trainer_open && !e.trainer_on);
-        let base0 = e.officers[&0].base[0];
-        let attack = e.officers[&0].value(&e.items, 0);
-        e.input = Input { pressed: key::RIGHT, ..Default::default() };
-        e.update_trainer();
-        assert_eq!(e.officers[&0].base[0], base0 + 1);
-        assert_eq!(e.officers[&0].value(&e.items, 0), attack + 1);
-        assert!(e.trainer_on);
-        e.input = Input { pressed: key::TAB, ..Default::default() };
-        e.update_trainer();
-        assert_eq!(e.trainer_ui.as_ref().unwrap().page, PAGE_ITEM);
-        {
-            let ui = e.trainer_ui.as_mut().unwrap();
-            ui.item_id = 22;
-            ui.item_lv = 9;
+        assert!(e.open_trainer());
+        for page in [PAGE_JOB, PAGE_TERRAIN] {
+            e.trainer_ui.as_mut().unwrap().page = page;
+            e.trainer_set_input("12".into());
+            assert_eq!(e.trainer_ui.as_ref().unwrap().catalogs[page].ids, vec![12]);
+            e.trainer_set_input("没有匹配".into());
+            let tables = (e.jobs.clone(), e.terrain_tab.clone());
+            press(&mut e, key::RIGHT);
+            assert_eq!((e.jobs.clone(), e.terrain_tab.clone()), tables);
+            e.trainer_set_input(String::new());
+            assert_eq!(e.trainer_ui.as_ref().unwrap().catalogs[page].selected, Some(0));
         }
-        let r = act_rect(0);
-        e.input = Input { tap: true, mouse: Some((r.0 + r.2 / 2, r.1 + r.3 / 2)), ..Default::default() };
-        e.update_trainer();
-        assert!(e.inventory.iter().any(|&(id, lv)| id == 22 && lv == 9));
-        let idx = e.inventory.iter().position(|x| x.0 == 22).unwrap();
-        e.trainer_ui.as_mut().unwrap().inv_sel = idx;
-        e.input = Input { pressed: key::INFO, ..Default::default() };
-        e.update_trainer();
-        assert!(!e.inventory.iter().any(|x| x.0 == 22));
-        for _ in 0..3 {
-            e.input = Input { pressed: key::TAB, ..Default::default() };
-            e.update_trainer();
+    }
+
+    #[test]
+    fn trainer_continuous_join_keeps_search_and_adjacent_selection() {
+        let Some(mut e) = data_engine() else { return };
+        add_roster(&mut e, &[0, 1, 6, 10, 11, 5, 12]);
+        e.trainer_on = true;
+        e.open_camp(1);
+        assert!(e.open_trainer());
+        e.trainer_set_input("曹".into());
+        let ids = e.trainer_ui.as_ref().unwrap().catalogs[0].ids.clone();
+        let expected: Vec<_> = ids.into_iter().filter(|&id| e.can_join_person(id)).take(2).collect();
+        assert_eq!(expected.len(), 2);
+        for id in expected {
+            assert_eq!(e.trainer_ui.as_ref().unwrap().catalogs[0].selected, Some(id));
+            press(&mut e, key::DECIDE);
+            tap(&mut e, ACCEPT);
+            assert!(e.roster.contains(&id));
+            assert_eq!(e.trainer_input(), Some((false, "曹")));
         }
-        assert_eq!(e.trainer_ui.as_ref().unwrap().page, PAGE_JOIN);
-        e.trainer_ui.as_mut().unwrap().join_sel = 119;
-        let r = act_rect(0);
-        e.input = Input { tap: true, mouse: Some((r.0 + r.2 / 2, r.1 + r.3 / 2)), ..Default::default() };
-        e.update_trainer();
-        assert!(e.roster.contains(&119));
+    }
+
+    #[test]
+    fn trainer_item_recommendations_form_and_errors() {
+        let Some(mut e) = data_engine() else { return };
+        e.trainer_on = true;
+        e.open_camp(1);
+        assert!(e.open_trainer());
+        press(&mut e, key::TAB);
+        let ids = &e.trainer_ui.as_ref().unwrap().catalogs[1].ids;
+        assert_eq!(&ids[..CORE_TREASURES.len()], CORE_TREASURES.iter().map(|&id| id as usize).collect::<Vec<_>>());
+        assert_eq!(&ids[CORE_TREASURES.len()..][..7], &[97, 103, 98, 99, 100, 101, 102]);
+        let order = ids.clone();
+        for category in 1..=4 {
+            tap(&mut e, filter_rect(category));
+            let filtered = &e.trainer_ui.as_ref().unwrap().catalogs[1].ids;
+            let expected: Vec<_> = order.iter().copied()
+                .filter(|&id| item_cat(e.items[id * 25 + 17]) as usize + 1 == category).collect();
+            assert_eq!(filtered, &expected);
+        }
+        tap(&mut e, filter_rect(1));
+        e.trainer_set_input("青釭剑".into());
+        tap(&mut e, row_button(0));
+        assert_eq!(e.trainer_input(), Some((true, "1")));
+        for value in ["", "1.5", "0", "10", "999"] {
+            e.trainer_set_input(value.into());
+            tap(&mut e, ACCEPT);
+            assert_eq!(e.trainer_input(), Some((true, value)));
+            assert!(e.trainer_ui.as_ref().unwrap().message.contains("等级超出范围"));
+        }
+        press(&mut e, key::CANCEL);
+        tap(&mut e, row_button(0));
+        assert_eq!(e.trainer_input(), Some((true, "1")));
+        e.trainer_set_input("9".into());
+        tap(&mut e, ACCEPT);
+        assert_eq!(e.inventory, vec![(22, 9)]);
+        tap(&mut e, row_button(0));
+        assert_eq!(e.trainer_ui.as_ref().unwrap().message, "已持有该宝物");
+        tap(&mut e, filter_rect(4));
+        e.trainer_set_input("88".into());
+        tap(&mut e, row_button(0));
+        assert_eq!(e.inventory.last(), Some(&(88, 1)));
+        e.inventory.resize(STORE_MAX, (88, 1));
+        tap(&mut e, row_button(0));
+        assert_eq!(e.trainer_ui.as_ref().unwrap().message, "仓库已满（200）");
+        assert_eq!(e.item_error(104), Some("该道具不允许添加"));
+        tap(&mut e, act_rect(0));
+        tap(&mut e, act_rect(1));
+        press(&mut e, key::DECIDE);
+        assert_eq!(e.inventory.len(), STORE_MAX);
+        tap(&mut e, act_rect(1));
+        tap(&mut e, ACCEPT);
+        assert_eq!(e.inventory.len(), STORE_MAX - 1);
         e.font = Some(crate::font::Font { all: Vec::new(), ank: Vec::new() });
         for page in 0..PAGE_COUNT {
             e.trainer_ui.as_mut().unwrap().page = page;
             e.render_trainer();
         }
-        e.input = Input { cancel: true, ..Default::default() };
-        e.update_trainer();
-        assert!(e.trainer_ui.is_none());
     }
 
     #[test]
@@ -2542,8 +2646,7 @@ mod tests {
         add_roster(&mut e, &[0]);
         e.open_camp(1);
         assert!(e.can_quick_save());
-        e.trainer_pref = true;
-        e.open_trainer();
+        assert!(e.open_trainer());
         assert!(e.trainer_ui.is_some());
         assert!(!e.can_quick_save(), "金手指窗口打开时禁用快速存档");
         assert!(!e.can_open_menu());

@@ -588,7 +588,6 @@ impl Agent {
     fn new(data: PathBuf, saves: PathBuf, seed: u32, load: Option<&PathBuf>, guide: Option<PathBuf>) -> Self {
         let mut eng = Engine::new(DirAssets::new(&data));
         eng.merit_default = std::env::var("EKD5_MERIT").is_ok();
-        eng.trainer_pref = std::env::var("EKD5_TRAINER").is_ok_and(|v| v == "1");
         eng.screen.hires = true;
         let seed_v = if seed == 0 {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32 ^ d.subsec_nanos()).unwrap_or(1) | 1
@@ -661,14 +660,12 @@ impl Agent {
         let turn_autosave = self.eng.turn_autosave;
         let terrain_pct = self.eng.terrain_pct_on;
         let merit_default = self.eng.merit_default;
-        let trainer_pref = self.eng.trainer_pref;
         let mut next = Engine::new(DirAssets::new(&self.data));
         next.screen.hires = true;
         next.entropy = self.seed.max(1);
         next.turn_autosave = turn_autosave;
         next.terrain_pct_on = terrain_pct;
         next.merit_default = merit_default;
-        next.trainer_pref = trainer_pref;
         if let Ok(c) = std::fs::read_to_string(self.saves.join("common.txt")) { next.set_common(&c); }
         if let Ok(a) = std::fs::read_to_string(self.saves.join("autosave.json")) { next.set_regroup(&a); }
         if !(if slot { next.quick_restore(raw) } else { next.restore(raw) }) {
@@ -801,10 +798,7 @@ impl Agent {
                     if !matches!(v, "off" | "1" | "1.5" | "2" | "4" | "8" | "game") { return err_reply(400, "auto_dialog 只能是 off/1/1.5/2/4/8/game"); }
                     self.ctl.auto_dialog = v.to_string(); self.ctl.auto_waiting = false; self.ctl.auto_next = now;
                 }
-                if let Some(v) = a.get("trainer_pref").and_then(|x| x.as_bool()) {
-                    self.eng.trainer_pref = v;
-                }
-                json_reply(json!({ "ok": true, "speed": self.ctl.speed, "auto_dialog": self.ctl.auto_dialog, "trainer_pref": self.eng.trainer_pref }))
+                json_reply(json!({ "ok": true, "speed": self.ctl.speed, "auto_dialog": self.ctl.auto_dialog }))
             }
             "save" => self.do_save(j_str(a, "slot").unwrap_or("1")),
             "load" => self.do_load(j_str(a, "slot").unwrap_or("auto")),
