@@ -1631,6 +1631,18 @@
     if (exitOpen) { openExit(false); return; }
     if (sndOpen) openSnd(false);
   }
+  // 安卓硬件返回键：先关攻略/兵种浮层（guide.js 的处理器），再依次关游戏内弹窗（设置·读取·确认框等），都没有打开时才交还系统
+  const guideBackHandler = window.__ekd5HandleBack;
+  window.__ekd5HandleBack = function () {
+    try { if (guideBackHandler && guideBackHandler()) return true; } catch (_) {}
+    if (trainerDialog.open) { finishTrainerSearch(); return true; }
+    if (confirmOpen || keysOpen || installShown() || ioOpen || syncOpen || slotsOpen || exitOpen || sndOpen) {
+      closeTopModal();
+      return true;
+    }
+    if (movie.classList.contains("on") || moviePending) { endMovie(); return true; }
+    return false;
+  };
   // ---------- 游戏内确认框（替代系统 confirm）与快捷键设置子页 ----------
   function askConfirm(text, opts) {
     opts = opts || {};

@@ -196,26 +196,8 @@ impl<A: Assets> Engine<A> {
         let origin: HashMap<i32, String> = std::mem::take(&mut w.origin).into_iter().filter_map(|(f, c)| Some((f, c?))).collect();
         drop(w);
 
-        let mut l = super::ui::ListBox::new("战斗奖励", 580);
-        l.y = 20;
-        l.visible = 14;
-        let mut cells = Vec::new();
-        for e in &entries {
-            let done = e.guards.iter().any(|&f| self.flags.get(f as usize).copied().unwrap_or(false));
-            l.push(e.what.clone(), if done { "已领取" } else { "" }, e.cell.is_some());
-            cells.push(e.cell.map_or(usize::MAX, |(x, y)| ((x as usize) << 8) | y as usize));
-            let words: Vec<String> = e.conds.iter().filter_map(|c| self.cond_text(c, &origin)).collect();
-            let text = if words.is_empty() { "无条件".to_string() } else { words.join(" · ") };
-            for (i, line) in wrap(&text, 26).into_iter().enumerate() {
-                l.push(format!("{}{line}", if i == 0 { "  └ " } else { "     " }), "", false);
-                cells.push(usize::MAX);
-            }
-        }
-        if entries.is_empty() {
-            l.push("本次战斗没有奖励事件", "", false);
-            cells.push(usize::MAX);
-        }
-        l.footer = "选择格子条件会跳到该格 · 奖励金按当前曹操等级计算".into();
+        let done = |e: &Entry| e.guards.iter().any(|&f| self.flags.get(f as usize).copied().unwrap_or(false));
+        let (l, cells) = reward_list(&entries, |c| self.cond_text(c, &origin), done);
         Some(battle::Phase::Sys { kind: 5, list: Box::new(l), units: cells })
     }
 
@@ -317,4 +299,73 @@ fn wrap(s: &str, n: usize) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// 战斗奖励列表：主行（道具/奖励金）与其下的条件说明行都指向同一个格子，
+/// 这样点说明文字本身也能跳到该格（原来只有主行可点，点说明行没反应）。
+fn reward_list(
+    entries: &[Entry],
+    mut cond_text: impl FnMut(&C) -> Option<String>,
+    mut done: impl FnMut(&Entry) -> bool,
+) -> (super::ui::ListBox, Vec<usize>) {
+    let mut l = super::ui::ListBox::new("战斗奖励", 580);
+    l.y = 20;
+    l.visible = 14;
+    let mut cells = Vec::new();
+    for e in entries {
+        let cell = e.cell.map_or(usize::MAX, |(x, y)| ((x as usize) << 8) | y as usize);
+        let jump = cell != usize::MAX;
+        l.push(e.what.clone(), if done(e) { "已领取" } else { "" }, jump);
+        cells.push(cell);
+        let words: Vec<String> = e.conds.iter().filter_map(|c| cond_text(c)).collect();
+        let text = if words.is_empty() { "无条件".to_string() } else { words.join(" · ") };
+        for (i, line) in wrap(&text, 26).into_iter().enumerate() {
+            l.push(format!("{}{line}", if i == 0 { "  └ " } else { "     " }), "", jump);
+            cells.push(cell);
+        }
+    }
+    if entries.is_empty() {
+        l.push("本次战斗没有奖励事件", "", false);
+        cells.push(usize::MAX);
+    }
+    l.footer = "选择格子条件会跳到该格 · 奖励金按当前曹操等级计算".into();
+    (l, cells)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(what: &str, cell: Option<(i32, i32)>) -> Entry {
+        Entry { what: what.into(), cell, conds: vec![C::Raw(0x25, Vec::new())], guards: Vec::new() }
+    }
+
+    #[test]
+    fn condition_row_jumps_like_main_row() {
+        let entries = vec![
+            entry("恢复用豆", Some((13, 12))),
+            Entry { what: "奖励金 1000".into(), cell: None, conds: Vec::new(), guards: Vec::new() },
+        ];
+        let (l, cells) = reward_list(&entries, |_| Some("我军 (13,12) 格到达".into()), |_| false);
+        let cell = (13usize << 8) | 12;
+        // 第一项：主行 + 1 行条件说明，都可点且指向同一格
+        assert_eq!(l.rows[0].0, "恢复用豆");
+        assert!(l.rows[0].2 && l.rows[1].2, "主行与条件说明行都应可选择");
+        assert!(l.rows[1].0.contains("格到达"));
+        assert_eq!(&cells[0..2], &[cell, cell]);
+        // 第二项：无格子条件（奖励金 + 无条件说明），不可跳转
+        assert_eq!(l.rows[2].0, "奖励金 1000");
+        assert!(!l.rows[2].2 && !l.rows[3].2);
+        assert_eq!(&cells[2..4], &[usize::MAX, usize::MAX]);
+        assert_eq!(cells.len(), l.rows.len());
+    }
+
+    #[test]
+    fn empty_rewards_show_placeholder_without_jump() {
+        let (l, cells) = reward_list(&[], |_| None, |_| false);
+        assert_eq!(l.rows.len(), 1);
+        assert_eq!(l.rows[0].0, "本次战斗没有奖励事件");
+        assert!(!l.rows[0].2);
+        assert_eq!(cells, vec![usize::MAX]);
+    }
 }

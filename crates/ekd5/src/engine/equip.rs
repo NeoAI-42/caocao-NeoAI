@@ -21,6 +21,8 @@ use std::rc::Rc;
 pub const STORE_MAX: usize = 200;
 
 const LIST: (i32, i32, i32, i32) = (8, 30, 356, 404);
+/// 装备窗口外框（render_equip 的 frame_box）：点在框内控件上时，首次说明浮层关闭后继续处理这次点击
+const WIN: (i32, i32, i32, i32) = (4, 2, 632, 476);
 const ROW_Y: i32 = 60;
 const ROW_H: i32 = 26;
 const ROWS: usize = 14;
@@ -606,14 +608,22 @@ impl<A: Assets> Engine<A> {
             self.equip_ui = Some(ui);
             return;
         }
-        // 首次说明：点击任意处则关闭
+        // 首次说明：点击任意处则关闭；点在装备窗口内的控件上时，关闭说明后继续处理这次点击
+        // （与武将信息窗一致，避免第一次点道具/栏位/按钮只关说明、要连点两次才生效）
         if ui.hint {
-            if inp.tap || inp.alt || inp.pressed & (key::CANCEL | key::DECIDE) != 0 {
+            let activating = inp.click || inp.tap || inp.alt || inp.pressed & (key::CANCEL | key::DECIDE) != 0;
+            if activating {
                 ui.hint = false;
                 self.hint_seen(super::info::HINT_EQUIP);
+                let inside_win = (inp.click || inp.tap || inp.alt) && inp.mouse.is_some_and(|m| inside(m, WIN));
+                if !inside_win {
+                    self.equip_ui = Some(ui);
+                    return;
+                }
+            } else {
+                self.equip_ui = Some(ui);
+                return;
             }
-            self.equip_ui = Some(ui);
-            return;
         }
         // 查看信息（右键·长按，或选中后按[物品信息]按钮）
         let info_btn = inp.tap && inp.mouse.is_some_and(|m| inside(m, INFO_BTN));
@@ -1302,4 +1312,55 @@ fn render_info(scr: &mut Screen, f: &crate::font::Font, items: &[u8], jobs: &[u8
     }
     frame_box(scr, INFO_OK.0, INFO_OK.1, INFO_OK.2, INFO_OK.3);
     draw_text(scr, f, INFO_OK.0 + 28, INFO_OK.1 + 5, "返回", TEXT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::assets::DirAssets;
+
+    fn test_engine() -> Engine<DirAssets> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let mut e = Engine::new(DirAssets::new(path));
+        let mut ready = false;
+        for _ in 0..10 {
+            if e.load_base() { ready = true; break; }
+        }
+        assert!(ready, "资料未就绪（需要本地 data/）");
+        e.roster = vec![0];
+        e.officers.clear();
+        e
+    }
+
+    fn mouse_click(e: &mut Engine<DirAssets>, m: (i32, i32)) {
+        e.set_input(key::DRAG, Some(m), true);
+        e.set_pointer_kind(false, true);
+        e.update_equip();
+        e.set_input(0, Some(m), false);
+        e.set_pointer_events(true, false);
+        e.set_pointer_kind(false, true);
+        e.update_equip();
+    }
+
+    #[test]
+    fn first_hint_click_passes_through_to_equipment_row() {
+        let mut e = test_engine();
+        let o = e.officer(0);
+        let id = (0..(e.items.len() / 25) as u16)
+            .map(|i| i as u8)
+            .find(|&id| {
+                let t = e.items.get(id as usize * 25 + 17).copied().unwrap_or(0xFF);
+                item_cat(t) == 0 && o.weapon.map(|w| w.0) != Some(id) && o.can_equip(&e.items, &e.jobs, id)
+            })
+            .expect("数据里找不到可装备的武器");
+        e.inventory.push((id, 1));
+        e.open_equip();
+        assert!(e.equip_ui.as_ref().unwrap().hint, "首次打开装备应显示说明浮层");
+        let m = (LIST.0 + 40, ROW_Y + ROW_H / 2);
+        mouse_click(&mut e, m);
+        // 一次点击：说明关闭 且 道具已装备（不用再点第二次；原装备回到仓库）
+        assert!(!e.equip_ui.as_ref().unwrap().hint);
+        assert_eq!(e.officers.get(&0).and_then(|o| o.weapon), Some((id, 1)), "一次点击就应装备");
+        assert!(!e.inventory.iter().any(|&(i, _)| i == id), "装备后仓库里不应还有这件武器");
+    }
 }
