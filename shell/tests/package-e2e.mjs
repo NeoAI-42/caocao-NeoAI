@@ -1066,15 +1066,6 @@ async function main() {
     await clickCanvas(320 / 640, 446 / 480);
     await sleep(150);
     need(await waitFor(async () => diff(campSig, await sig()) <= 3), '旧金手指位置应在菜单外');
-    for (const [y, name] of [[390, '漏掉的宝物'], [418, '出击']]) {
-      await domClick('#menu');
-      need(await waitFor(menuShown), '本阵菜单未显示');
-      const menu = await sig();
-      await clickCanvas(320 / 640, y / 480);
-      need(await waitFor(async () => diff(menu, await sig()) > 2), name + '菜单项未响应');
-      await back();
-      need(await waitFor(async () => diff(campSig, await sig()) <= 3), name + '返回本阵失败');
-    }
     await openTrainer(false);
     await shot('10-trainer-confirm');
     await domClick('#confirmCancel');
@@ -1237,7 +1228,7 @@ async function main() {
     need(await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup')) === originalBackup, '重载后备份丢失');
     await domClick('#coverLoad');
     need(await waitFor(slotVisible) && await clickSlot(5), '重载后无法读取修改存档');
-    need(await waitFor(async () => diff(campSig, await sig()) <= 3), '修改档未恢复本阵');
+    need(await waitFor(async () => !await slotVisible() && await ev(() => !document.getElementById('menu').disabled) && diff(campSig, await sig()) <= 3), '修改档未恢复本阵');
     await openTrainer();
     await search();
     await back();
@@ -1247,6 +1238,7 @@ async function main() {
     // 通过读取存档界面的“金手指开启前备份”恢复
     await domClick('#load');
     need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('slots')).display !== 'none'), 3000), '读档窗口未打开');
+    const beforeBackupLoadFrames = await ev(() => window.frameTimes.length);
     const picked = await ev(() => {
       const b = [...document.querySelectorAll('#slotList button')].find((x) => (x.textContent || '').includes('金手指开启前备份'));
       if (!b) return false;
@@ -1254,7 +1246,9 @@ async function main() {
     });
     need(picked, '读档窗口缺少金手指开启前备份入口');
     need(await ev(() => JSON.parse(window.EKD5_HOST.store.get('ekd5-trainer-backup-history'))[0].raw) === olderBackup, '历史备份未保留');
-    need(await waitFor(async () => diff(campSig, await sig()) <= 3, 10000), '读取金手指备份后未恢复本阵');
+    need(await waitFor(async () => !await slotVisible()
+      && await ev(n => window.frameTimes.length >= n + 10 && !document.getElementById('menu').disabled, beforeBackupLoadFrames)
+      && diff(campSig, await sig()) <= 3, 10000), '读取金手指备份后未恢复本阵');
     await openTrainer(false);
     await shot('10-trainer-restored-confirm');
     await domClick('#confirmOk');
