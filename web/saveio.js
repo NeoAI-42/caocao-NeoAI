@@ -45,7 +45,7 @@
     if (typeof CompressionStream !== "undefined") {
       try { bytes = await pipeBytes(bytes, CompressionStream, "gzip"); encKind = "gzip"; } catch (_) { bytes = utf8Encode(raw); encKind = "plain"; }
     }
-    return JSON.stringify({ ekd5auto: 1, seq: meta.seq | 0, stage: meta.stage | 0, label: String(meta.label || ""), time: String(meta.time || ""), enc: encKind, data: bytesToB64(bytes) });
+    return JSON.stringify({ ekd5auto: 1, ...(meta.trainer ? { trainer: true } : {}), seq: meta.seq | 0, stage: meta.stage | 0, label: String(meta.label || ""), time: String(meta.time || ""), enc: encKind, data: bytesToB64(bytes) });
   }
   async function unwrapAuto(obj) {
     let bytes = b64ToBytes(obj.data || "");
@@ -87,7 +87,7 @@
     if (t.startsWith("{")) {
       try {
         const j = JSON.parse(t);
-        if (isAutoWrapper(j)) return { stage: Number.isFinite(+j.stage) ? +j.stage : null, label: String(j.label || "自动"), time: String(j.time || ""), autoTurn: true, seq: j.seq | 0, trainer: false };
+        if (isAutoWrapper(j)) return { stage: Number.isFinite(+j.stage) ? +j.stage : null, label: String(j.label || "自动"), time: String(j.time || ""), autoTurn: true, seq: j.seq | 0, trainer: j.trainer === true };
         if (j && j.stage !== undefined) return quickMeta(j);
       } catch (_) {}
     }

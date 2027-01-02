@@ -108,6 +108,19 @@ body.rotccw #app { left: 0; top: 100vh; transform: rotate(-90deg); }
 .panelTitle { font-size: 20px; font-weight: 700; color: #4c2e1b; letter-spacing: 4px; text-align: center; padding-bottom: 8px; border-bottom: 1px solid #876b49; margin-bottom: 2px; flex: none; }
 .modal { display: none; position: fixed; inset: 0; z-index: 35; background: rgba(16,11,7,.62); align-items: center; justify-content: center; box-sizing: border-box; touch-action: auto;
   padding: max(var(--modal-gap), env(safe-area-inset-top)) max(var(--modal-gap), env(safe-area-inset-right)) max(var(--modal-gap), env(safe-area-inset-bottom)) max(var(--modal-gap), env(safe-area-inset-left)); }
+#trainerSearch { width: min(440px, 92vw); height: min(460px, 88vh); max-height: 88dvh;
+  padding: 14px; box-sizing: border-box; background: #d5bc91 url("ui/paper.jpg") center / cover;
+  color: #39281a; border: 2px solid #67472b; font: 16px/1.4 system-ui, sans-serif; touch-action: auto; }
+#trainerSearch[open] { display: flex; flex-direction: column; gap: 8px; }
+#trainerSearch::backdrop { background: rgba(16,11,7,.62); }
+#trainerSearch header { display: flex; gap: 6px; }
+#trainerSearch input { flex: 1; min-width: 0; padding: 8px; font: inherit; color: #39281a; background: #fff8e7;
+  user-select: text; -webkit-user-select: text; touch-action: auto; border: 1px solid #80613e; }
+#trainerSearch button { font: inherit; padding: 8px 10px; border: 1px solid #875e39; color: #39281a;
+  background: #ead6b0; touch-action: manipulation; cursor: pointer; }
+#trainerResults { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+#trainerResults button { display: block; width: 100%; text-align: left; border-width: 0 0 1px; touch-action: pan-y; }
+#trainerResults button[aria-selected="true"], #trainerResults button:hover { color: #fff9dc; background: #65452d; }
 #sndPanel { position: relative; width: min(540px, calc(100vw - 2 * var(--modal-gap))); max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); display: flex; flex-direction: column; gap: 14px;
   padding: 22px 30px 18px; box-sizing: border-box; touch-action: auto; color: #39281a; font-family: inherit;
   background: #d5bc91 url("ui/paper.jpg") center / cover; border: 1px solid #ad8b57; outline: 5px solid #2a1912;
@@ -532,5 +545,14 @@ body.compact #cover button { height: min(calc(var(--vw) * .078), calc((var(--vh)
 <script src="portraits.js"></script>
 <script src="guide.js"></script>
 <script src="ekd5.js"></script>
+<dialog id="trainerSearch" aria-label="金手指搜索">
+  <header>
+    <input id="trainerQuery" type="text" placeholder="名称或编号" aria-label="名称或编号" autocomplete="off" maxlength="48" autofocus>
+    <button id="trainerClear" type="button">清空</button>
+    <button id="trainerClose" type="button">返回</button>
+  </header>
+  <div id="trainerCount" role="status"></div>
+  <div id="trainerResults" role="listbox" aria-label="搜索结果"></div>
+</dialog>
 </body>
 </html>

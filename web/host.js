@@ -81,7 +81,10 @@
     let queue = Promise.resolve();
     const persistNow = () => {
       const json = JSON.stringify(Object.fromEntries(map));
-      return invoke("store_save", { json }).catch((e) => { if (onError) onError(e); });
+      return invoke("store_save", { json }).then(() => true, (e) => {
+        if (onError) onError(e);
+        return false;
+      });
     };
     return {
       get(k) { return map.has(k) ? map.get(k) : null; },

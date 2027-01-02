@@ -982,6 +982,8 @@ pub fn run_play(data: &Path, out: &Path, route_name: &str, max_ticks: u32) -> bo
     j.push_str(&format!("  \"boost_xiahou_yuan\": {},\n", boost_yuan.as_ref().map_or("null".into(), |s| format!("\"{}\"", esc(s)))));
     j.push_str(&format!("  \"test_player_999_hp_mp\": {},\n", eng.test_player_999));
     j.push_str(&format!("  \"cheat_mode\": {},\n", eng.cheat));
+    j.push_str(&format!("  \"merit_mode\": {},\n", eng.merit_mode));
+    j.push_str(&format!("  \"trainer_on\": {},\n", eng.trainer_on));
     j.push_str(&format!("  \"promotions\": {},\n", arr(&promotions)));
     j.push_str(&format!("  \"unlock\": {},\n", unlock_info.as_ref().map_or("null".into(), |s| format!("\"{}\"", esc(s)))));
     j.push_str(&format!("  \"unlock_treasure_ids\": {},\n", nums(&treasure_snapshot.iter().map(|&x| x as u32).collect::<Vec<_>>())));

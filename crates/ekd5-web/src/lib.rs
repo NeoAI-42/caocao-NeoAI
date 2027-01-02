@@ -276,6 +276,49 @@ pub extern "C" fn set_merit_mode_pref(on: i32) {
     with(|app| app.engine.merit_default = on != 0)
 }
 
+/// 0 隐藏，1 确认，2 编辑，3 搜索。
+#[no_mangle]
+pub extern "C" fn trainer_state() -> i32 {
+    with(|app| match app.engine.trainer_ui.as_ref() {
+        None => 0,
+        Some(ui) if ui.confirm => 1,
+        Some(ui) if ui.searching => 3,
+        Some(_) => 2,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn trainer_page() -> i32 {
+    with(|app| app.engine.trainer_ui.as_ref().map_or(-1, |ui| ui.page as i32))
+}
+
+#[no_mangle]
+pub extern "C" fn trainer_search_open() {
+    with(|app| {
+        if let Some(ui) = app.engine.trainer_ui.as_mut().filter(|ui| !ui.confirm) {
+            ui.searching = true;
+        }
+    });
+}
+
+/// # Safety
+/// ptr 和 len 指向有效的 UTF-8 查询词。
+#[no_mangle]
+pub unsafe extern "C" fn trainer_search(ptr: *const u8, len: usize) -> *const u8 {
+    let query = str_at(ptr, len);
+    with(|app| {
+        let rows = app.engine.trainer_search(&query);
+        app.out = rows.iter().map(|(id, name)| format!("[{id},{}]", jstr(name)))
+            .collect::<Vec<_>>().join(",").into_bytes();
+        app.out.as_ptr()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn trainer_search_finish(id: i32) {
+    with(|app| app.engine.trainer_search_finish(usize::try_from(id).ok()));
+}
+
 /// 金手指入口偏好（默认关；仅用于在未修改存档中开放本阵入口，已修改存档始终自动可用）
 #[no_mangle]
 pub extern "C" fn set_trainer_pref(on: i32) {

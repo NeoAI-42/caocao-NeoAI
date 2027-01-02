@@ -83,6 +83,9 @@ fn menu_box(merit_mode: bool, pool: u32, trainer_avail: bool, trainer_on: bool, 
     if trainer_avail {
         m.push("金手指", if trainer_on { "开" } else if trainer_open { "开（未修改）" } else { "关" }, true);
     }
+    if m.rows.len() == 12 {
+        m.y = 100;
+    }
     m
 }
 

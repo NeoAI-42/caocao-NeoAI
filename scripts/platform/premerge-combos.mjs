@@ -40,6 +40,20 @@ function runPlayAll(tag, extraEnv) {
   const text = fs.readFileSync(log, 'utf8');
   if (res.status !== 0) fail(tag + ': play-all exit=' + res.status + '，日志 ' + log);
   const okRoutes = text.split(/\r?\n/).filter((l) => /\[AI\] 路线 .*：成功，结局 [012]，阶段 116/.test(l));
+  for (const [folder, route, ending] of [
+    ['', 'history-high', 0], ['', 'history-low', 1], ['', 'fantasy', 2],
+    ['variants/branch-high', 'history-high', 0], ['variants/fantasy-alt', 'fantasy', 2],
+    ['variants/deaths-high', 'history-high', 0],
+  ]) {
+    const file = path.join(dir, folder, route + '.summary.json');
+    try {
+      const summary = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!summary.success || summary.route !== route || summary.ending !== ending ||
+          summary.final_stage !== 116 || summary.merit_mode !== (tag === 'merit') || summary.trainer_on !== false) {
+        fail(tag + ': ' + (folder || route) + ' 模式或结局不符');
+      }
+    } catch (err) { fail(tag + ': 读取路线摘要失败 ' + err.message); }
+  }
   if (okRoutes.length !== 6) fail(tag + ': 成功路线数=' + okRoutes.length + '（期望 6）');
   if (!text.includes('[覆盖] 宝物 50/50 已全部覆盖')) fail(tag + ': 宝物 50/50 覆盖断言未通过');
   if (!text.includes('[覆盖] 宝物 50/50、关键人员加入/未加入/离队阵亡分支断言全部通过')) fail(tag + ': 人物分支覆盖断言未通过');
@@ -69,7 +83,7 @@ runPlayAll('merit', { EKD5_MERIT: '1' });
   fs.mkdirSync(dir, { recursive: true });
   const log = path.join(dir, 'run.log');
   const fd = fs.openSync(log, 'w');
-  const res = spawnSync(process.execPath, [routesScript, '--mode', 'both', '--out', dir], { env: cleanEnv, stdio: ['ignore', fd, fd] });
+  const res = spawnSync(process.execPath, [routesScript, '--mode', 'both', '--bin', bin, '--data', data, '--out', dir], { env: cleanEnv, stdio: ['ignore', fd, fd] });
   fs.closeSync(fd);
   const text = fs.readFileSync(log, 'utf8');
   const passLines = text.split(/\r?\n/).filter((l) => l.includes('[trainer-routes] PASS '));

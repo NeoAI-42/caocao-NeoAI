@@ -70,9 +70,20 @@ pub struct TrainerSave {
     pub terrain: String,
 }
 
+// 旧版读取 v 为 u32，忽略未知字段。使用专用字符串版本号避免旧版
+// 静默忽略金手指数据，同时兼容已生成的 v:1 + trainer 存档。
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(untagged)]
+pub enum QuickVersion {
+    Legacy(u32),
+    Tagged(String),
+}
+
+const TRAINER_VERSION: &str = "trainer-2";
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct QuickSave {
-    pub v: u32,
+    pub v: QuickVersion,
     pub stage: u32,
     pub flags: Vec<usize>,
     pub roster: Vec<usize>,
@@ -186,7 +197,11 @@ impl<A: Assets> Engine<A> {
             _ => None,
         };
         let mut q = QuickSave {
-            v: 1,
+            v: if self.trainer_on {
+                QuickVersion::Tagged(TRAINER_VERSION.to_owned())
+            } else {
+                QuickVersion::Legacy(1)
+            },
             stage: self.stage,
             flags: on(&self.flags),
             roster: self.roster.clone(),
@@ -277,6 +292,11 @@ impl<A: Assets> Engine<A> {
     /// 读取中途存档（标题画面之前）。实际场景在读取阶段资料时创建
     pub fn quick_restore(&mut self, s: &str) -> bool {
         let Ok(q) = serde_json::from_str::<QuickSave>(s) else { return false };
+        if let QuickVersion::Tagged(version) = &q.v {
+            if version != TRAINER_VERSION || q.trainer.is_none() {
+                return false;
+            }
+        }
         let tables = match &q.trainer {
             Some(t) if t.modified => {
                 let Some(tables) = super::trainer::decode_tables(&t.jobs, &t.terrain) else { return false };

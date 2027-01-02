@@ -217,9 +217,88 @@
   function withStr(s, f) { const b = enc.encode(s); const p = putBytes(b); const r = f(p, b.length); w.dealloc(p, b.length); return r; }
   function readOut(ptr) { const n = w.out_len(); return n ? dec.decode(mem().slice(ptr, ptr + n)) : ""; }
 
+  const trainerDialog = document.getElementById("trainerSearch");
+  const trainerQuery = document.getElementById("trainerQuery");
+  const trainerResults = document.getElementById("trainerResults");
+  const trainerCount = document.getElementById("trainerCount");
+  let composing = false, activeResult = -1;
+  function selectResult(index) {
+    const rows = trainerResults.children;
+    if (!rows.length) return;
+    rows[activeResult]?.setAttribute("aria-selected", "false");
+    activeResult = Math.max(0, Math.min(index, rows.length - 1));
+    const row = rows[activeResult];
+    row.setAttribute("aria-selected", "true");
+    trainerQuery.setAttribute("aria-activedescendant", row.id);
+    row.scrollIntoView({ block: "nearest" });
+  }
+  function filterTrainerResults() {
+    const query = trainerQuery.value.replace(/[０-９]/g, c => String(c.charCodeAt(0) - 0xff10));
+    const rows = JSON.parse("[" + withStr(query, (p, n) => readOut(w.trainer_search(p, n))) + "]");
+    trainerCount.textContent = rows.length ? rows.length + " 项 · 选择条目后返回列表" : "没有匹配项，请换个名称或编号";
+    trainerResults.replaceChildren();
+    trainerQuery.removeAttribute("aria-activedescendant");
+    activeResult = -1;
+    for (const [id, name] of rows) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.id = "trainerResult-" + id;
+      row.setAttribute("role", "option");
+      row.tabIndex = -1;
+      row.textContent = id + "  " + name;
+      row.onclick = () => finishTrainerSearch(id);
+      trainerResults.append(row);
+    }
+    selectResult(0);
+  }
+  function finishTrainerSearch(id = -1) {
+    w.trainer_search_finish(id);
+    trainerDialog.close();
+    trainerQuery.value = "";
+    trainerResults.replaceChildren();
+    releaseInputs();
+    canvas.focus({ preventScroll: true });
+  }
+  function showTrainerSearch() {
+    releaseInputs();
+    panX = panY = panRawY = wheelSteps = wheelAcc = 0;
+    composing = false;
+    trainerQuery.value = "";
+    trainerDialog.showModal();
+    filterTrainerResults();
+    trainerQuery.focus({ preventScroll: true });
+  }
+  trainerQuery.addEventListener("compositionstart", () => { composing = true; });
+  trainerQuery.addEventListener("compositionend", () => { composing = false; filterTrainerResults(); });
+  trainerQuery.oninput = e => { if (!composing && !e.isComposing) filterTrainerResults(); };
+  trainerQuery.onkeydown = e => {
+    if (composing || e.isComposing || e.keyCode === 229) return;
+    const offset = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10 }[e.key];
+    if (offset) {
+      e.preventDefault();
+      selectResult(activeResult + offset);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      trainerResults.children[activeResult]?.click();
+    }
+  };
+  trainerDialog.oncancel = e => {
+    e.preventDefault();
+    if (!composing) finishTrainerSearch();
+  };
+  document.getElementById("trainerClear").onclick = () => {
+    trainerQuery.value = "";
+    filterTrainerResults();
+    trainerQuery.focus();
+  };
+  document.getElementById("trainerClose").onclick = () => finishTrainerSearch();
+  trainerDialog.addEventListener("keydown", e => e.stopPropagation());
+  trainerDialog.addEventListener("keyup", e => e.stopPropagation());
+
 // 右侧栏按钮可用状态：不可用时置灰禁用，避免按了才提示不能保存/无反应
   const barSave = document.getElementById("save"), barMenu = document.getElementById("menu");
   const barMap = document.getElementById("map"), barCancel = document.getElementById("cancel");
+  const barLoad = document.getElementById("load");
   const barFlag = (name, fallback = true) => { try { return typeof w[name] === "function" ? !!w[name]() : fallback; } catch (_) { return fallback; } };
   const canSaveNow = () => barFlag("can_save");
   const canMenuNow = () => barFlag("can_menu");
@@ -230,6 +309,7 @@
     const save = canSaveNow(), menu = canMenuNow(), map = canMapNow(), cancel = canCancelNow();
     setBtnDisabled(barSave, !save);
     setBtnDisabled(barMenu, !menu);
+    setBtnDisabled(barLoad, !!w.trainer_state?.());
     setBtnDisabled(barMap, !map);
     setBtnDisabled(barCancel, !cancel);
     if (!map && barMap.classList.contains("on")) {
@@ -517,10 +597,20 @@
       if (act === "confirm" || act === "cancel") { e.preventDefault(); unlockAudio(); endMovie(); }
       return;
     }
+    if (trainerDialog.open || trainerBackupBusy) return;
     if (modalOpen()) { handleModalKey(e); return; }
+    if (w.trainer_state?.() === 2 && (e.key === "/" || ((e.ctrlKey || e.metaKey) && code === "KeyF"))) {
+      e.preventDefault();
+      if (!e.repeat) {
+        w.trainer_search_open();
+        showTrainerSearch();
+      }
+      return;
+    }
     if (!cover.hidden) { handleCoverKey(e); return; }
     const act = actionOfCode(code);
     if (!act) return;
+    if (w.trainer_state?.() && !ACTION_MAP[act].bit) { e.preventDefault(); return; }
     const ae = document.activeElement;
     // 焦点在原生按钮/链接等上时，Enter/Space 保留原生激活（Tab 兼容路径）
     if (isNativeControl(ae) && (code === "Enter" || code === "Space") && !e.ctrlKey && !e.metaKey && !e.altKey) return;
@@ -673,7 +763,7 @@
 // 整页禁用浏览器/WebView 原生右键菜单：苹果桌面端 WKWebView 右键按钮等非画布区域会弹出 Reload，误点会刷新页面丢掉当前进度；游戏内右键（取消·查看信息·结束回合）仍由画布指针事件处理
   addEventListener("contextmenu", (e) => e.preventDefault());
 // 原生游戏手感：禁止选中文字、拖拽元素/文件、中键自动滚动、Ctrl/捏合缩放页面、iOS 长按菜单
-  addEventListener("selectstart", (e) => e.preventDefault());
+  addEventListener("selectstart", (e) => { if (e.target !== trainerQuery) e.preventDefault(); });
   addEventListener("dragstart", (e) => e.preventDefault());
   addEventListener("dragover", (e) => e.preventDefault());
   addEventListener("drop", (e) => e.preventDefault());
@@ -681,7 +771,7 @@
   addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
 // 屏蔽浏览器级快捷键（刷新·查找·打印·保存·查看源码·选择全部·缩放·F5/F7 等），改键设置与输入框除外
   addEventListener("keydown", (e) => {
-    if (keyCapture) return;
+    if (keyCapture || trainerDialog.open) return;
     const t = e.target;
     if (t && t.closest && t.closest("input, textarea, select, [contenteditable]")) return;
     const mod = e.ctrlKey || e.metaKey || e.altKey;
@@ -1342,8 +1432,9 @@
     let d = "";
     try {
       const j = JSON.parse(q);
-      if (EKD5SaveIO.isAutoWrapper(j)) return { text: `${j.stage}阶段 · ${j.label || "自动"}`, time: j.time || ls.get("ekd5-slot-" + i + "-time") || "", auto: true };
-      const where = j.battle ? (j.battle.objective ? "战斗 · " + j.battle.objective : "战斗") : (j.place && (j.place[1] || j.place[0])) || "本阵"; d = `${j.stage}阶段 · ${where}`;
+      const marker = j.trainer === true || j.trainer?.modified ? " · 金手指" : "";
+      if (EKD5SaveIO.isAutoWrapper(j)) return { text: `${j.stage}阶段 · ${j.label || "自动"}${marker}`, time: j.time || ls.get("ekd5-slot-" + i + "-time") || "", auto: true };
+      const where = j.battle ? (j.battle.objective ? "战斗 · " + j.battle.objective : "战斗") : (j.place && (j.place[1] || j.place[0])) || "本阵"; d = `${j.stage}阶段 · ${where}${marker}`;
     } catch (_) { d = "?"; }
     return { text: d, time: ls.get("ekd5-slot-" + i + "-time") || "" };
   }
@@ -1357,7 +1448,7 @@
   let slotMode = "save", slotPage = 0, lastFocus = null;
   let keysPrevFocus = null, confirmResolve = null, confirmPrevFocus = null;
   function installShown() { return installOpen || !!(window.ekd5Install && window.ekd5Install.isOpen); }
-  function modalOpen() { return confirmOpen || keysOpen || syncOpen || ioOpen || slotsOpen || sndOpen || exitOpen || installShown() || guideOpen; }
+  function modalOpen() { return trainerDialog.open || confirmOpen || keysOpen || syncOpen || ioOpen || slotsOpen || sndOpen || exitOpen || installShown() || guideOpen; }
   function refreshPause() { paused = modalOpen(); }
   function topModal() {
     if (guideOpen) return window.Ekd5Guide && window.Ekd5Guide.element ? window.Ekd5Guide.element() : null;
@@ -1708,12 +1799,63 @@
     try { const c = store.get("ekd5-common"); if (c) withStr(c, (p, n) => w.set_common(p, n)); } catch (_) {}
     try { const a = ls.get("ekd5-save"); if (a && a[0] === "{") withStr(a, (p, n) => w.set_regroup(p, n)); } catch (_) {}
   }
-  let loadBusy = false;
+  let loadBusy = false, trainerBackupBusy = false;
+  function previousTrainerBackups() {
+    const value = JSON.parse(ls.get("ekd5-trainer-backup-history") || "[]");
+    if (!Array.isArray(value)) throw new Error("备份历史格式错误");
+    return value;
+  }
+  async function persistTrainerBackup(raw) {
+    const key = "ekd5-trainer-backup";
+    const previous = ls.get(key);
+    const time = ls.get(key + "-time") || "";
+    const oldHistory = ls.get(key + "-history");
+    let historyWritten = false, backupWritten = false;
+    trainerBackupBusy = true;
+    releaseInputs();
+    try {
+      if (previous && previous !== raw) {
+        const history = previousTrainerBackups();
+        if (!history.some(entry => entry.raw === previous)) {
+          history.unshift({ raw: previous, time });
+          if (!ls.set(key + "-history", JSON.stringify(history))) throw new Error("无法保留上次备份");
+          historyWritten = true;
+        }
+      }
+      backupWritten = ls.set(key, raw);
+      if (!backupWritten || ls.get(key) !== raw) throw new Error("无法写入备份");
+      ls.set(key + "-time", new Date().toLocaleString("zh-CN"));
+      if (await ls.flush() === false) throw new Error("无法持久化备份");
+      if (!isTestMode) toast("已自动备份打开金手指前的存档");
+    } catch (_) {
+      if (backupWritten) {
+        if (previous) ls.set(key, previous);
+        else ls.del(key);
+        if (time) ls.set(key + "-time", time);
+        else ls.del(key + "-time");
+      }
+      if (historyWritten) {
+        if (oldHistory) ls.set(key + "-history", oldHistory);
+        else ls.del(key + "-history");
+      }
+      // 首次修改不能在缺少可恢复备份时继续。直接用本次事件的原始数据回滚。
+      resetEngineForLoad();
+      if (withStr(raw, (p, n) => w.quick_restore(p, n))) {
+        beginLoaded();
+        toast("备份写入失败，已恢复修改前状态");
+      } else {
+        toast("备份写入失败，请重新读取存档");
+      }
+    } finally {
+      trainerBackupBusy = false;
+    }
+  }
   // 游戏内读取任意存档：原地复位引擎并恢复，不重载页面、不重新读取资料。
   function rawForLoad(v) {
     if (v === "auto") return { raw: ls.get("ekd5-save"), kind: "restore" };
     if (v === "branch") return { raw: ls.get("ekd5-branch"), kind: "restore" };
     if (v === "carry") return { raw: ls.get("ekd5-branch"), kind: "restore" };
+    if (v.startsWith("trainerHistory:")) return { raw: previousTrainerBackups()[Number(v.split(":")[1])]?.raw, kind: "slot" };
     if (v === "trainerBackup") return { raw: ls.get("ekd5-trainer-backup"), kind: "slot" };
     return { raw: ls.get("ekd5-slot-" + v), kind: "slot" };
   }
@@ -1823,6 +1965,7 @@
       if (!hasStageSave(auto)) return false;
       let label = auto.split(";")[1] + "阶段开始";
       if (auto[0] === "{") { try { label = (JSON.parse(auto).stage + 1) + "阶段出击前本阵"; } catch (_) { label = "本阵"; } }
+      if (EKD5SaveIO.parseMeta(auto).trainer) label += " · 金手指";
       addEntry("自动", `自动保存（${label}）`, async () => {
         await loadFromDisk("auto");
       });
@@ -1848,6 +1991,12 @@
       addEntry("备份", "金手指开启前备份" + (t ? "（" + t + "）" : ""), async () => {
         await loadFromDisk("trainerBackup");
       }, "trainerBackup");
+      try {
+        previousTrainerBackups().forEach((entry, i) => {
+          const label = "金手指历史备份 " + (i + 1);
+          addEntry("备份", label, () => loadFromDisk("trainerHistory:" + i), "trainerBackup");
+        });
+      } catch (_) { toast("金手指历史备份无法读取"); }
       return true;
     };
     // 读取与保存使用相同的 999 格分页显示（每页条数按可用高度自适应，空槽也显示）
@@ -1871,6 +2020,7 @@
     for (let i = start; i <= end; i++) addSlot(i, slotInfo(i));
   }
   function openSlots(mode) {
+    if (trainerBackupBusy || w.trainer_state?.()) return;
     if (mode === "save" && !canSaveNow()) { toast("现在不能保存（战斗中我方回合 · 本阵可保存）"); return; }
     slotMode = mode;
     slotPage = 0;
@@ -1944,7 +2094,7 @@
       // 手动存档：跳过，绝不覆盖
     }
     if (!target) return { ok: false, reason: "自动存档位都被手动存档占用" };
-    const meta = { seq: maxSeq + 1, stage: Number.isFinite(+q.stage) ? +q.stage : 0, time: new Date().toLocaleString("zh-CN"), label: "" };
+    const meta = { trainer: !!q.trainer?.modified, seq: maxSeq + 1, stage: Number.isFinite(+q.stage) ? +q.stage : 0, time: new Date().toLocaleString("zh-CN"), label: "" };
     if (q.battle && typeof q.battle === "object") meta.label = "第" + (Number.isFinite(+q.battle.turn) ? +q.battle.turn : 0) + "回合";
     else if (Array.isArray(q.place) && (q.place[1] || q.place[0])) meta.label = q.place[1] || q.place[0];
     else meta.label = q.camp_section !== undefined && q.camp_section !== null ? "本阵" : "自动";
@@ -2627,7 +2777,8 @@
     let wheelBit = 0;
     if (wheelSteps !== 0) {
       if (!wheelGap) {
-        wheelBit = wheelSteps > 0 ? KEY.DOWN : KEY.UP;
+        const paging = w.trainer_state?.() === 2 && w.trainer_page() !== 1;
+        wheelBit = wheelSteps > 0 ? (paging ? KEY.PAGEDOWN : KEY.DOWN) : (paging ? KEY.PAGEUP : KEY.UP);
         wheelSteps += wheelSteps > 0 ? -1 : 1;
         wheelGap = true;
       } else wheelGap = false;
@@ -2635,6 +2786,7 @@
     const pointerFlags = (tapPending ? 4 : 0) | (cancelPending ? 8 : 0);
     w.tick(held | pulseBits | ptrDown | auto | wheelBit, m[0], m[1], mouse ? (hover ? 2 : 1) : 0, click | (alt ? 2 : 0) | pointerFlags);
     click = 0; alt = 0; tapPending = false; cancelPending = false;
+    if (w.trainer_state?.() === 3) showTrainerSearch();
     if (clearMouseAfterTick) { mouse = null; hover = 0; clearMouseAfterTick = false; }
     updateFame(w.fame());
     const req = readOut(w.take_requests());
@@ -2653,12 +2805,7 @@
       else if ("turn_save" in e) { if (typeof e.turn_save === "string" && e.turn_save) enqueueTurnAutoSave(e.turn_save); }
       else if ("trainer_backup" in e) {
         if (typeof e.trainer_backup === "string" && e.trainer_backup) {
-          try {
-            if (ls.set("ekd5-trainer-backup", e.trainer_backup)) {
-              ls.set("ekd5-trainer-backup-time", new Date().toLocaleString("zh-CN"));
-              if (!isTestMode) toast("已自动备份打开金手指前的存档");
-            }
-          } catch (_) {}
+          persistTrainerBackup(e.trainer_backup);
         }
       }
       else if ("save" in e) {
@@ -2733,9 +2880,9 @@
   }
   function frameOnce(now) {
     updateBarState();
-    if (cover.hidden && started && !document.hidden && !paused && !modalOpen()) {
+    if (cover.hidden && started && !document.hidden && !paused && !modalOpen() && !trainerBackupBusy) {
       acc += Math.min(250, now - last);
-      while (acc >= TICK_MS / speed) { step(); acc -= TICK_MS / speed; }
+      while (acc >= TICK_MS / speed && !trainerDialog.open && !trainerBackupBusy) { step(); acc -= TICK_MS / speed; }
       if (w.set_ui_time) w.set_ui_time(now);
       const img = readFrame();
       present(img);
