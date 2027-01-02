@@ -25,7 +25,7 @@ OUT_DIR="${EKD5_IOS_OUT_DIR:-$ROOT/dists/iOS}"
 TMP=""
 VERSION=""
 OUT_PREFIX=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }
+cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; }
 trap cleanup EXIT HUP INT TERM
 
 info() { printf '== %s\n' "$*"; }

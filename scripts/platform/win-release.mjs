@@ -68,6 +68,7 @@ if (process.env.EKD5_NAME) name = process.env.EKD5_NAME;
 else if (testBuild) name = "曹操传原版-高清重置-v" + version + "-test-" + branch.replace(/[^A-Za-z0-9._-]/g, "-") + "-" + sha;
 else name = "曹操传原版-高清重置-v" + version;
 const outDir = path.join(root, "dists", ...(testBuild ? ["test"] : []), name);
+if (fs.existsSync(outDir)) fs.rmSync(outDir, { recursive: true, force: true });
 for (const sub of ["电脑安装包", "手机安装包", "网页安装包", "游戏源码"]) fs.mkdirSync(path.join(outDir, sub), { recursive: true });
 console.log("[release] 版本 " + version + "（" + name + "）→ " + outDir);
 
@@ -142,13 +143,8 @@ function ensureDataZip() {
 let macBuilt = false;
 function buildMacPackages() {
   if (macBuilt) return;
-  const zip = webZipLocal;
-  if (!fs.existsSync(zip)) fail("缺少 Web 安装包：" + zip);
+  if (!fs.existsSync(path.join(root, "shell", "dist", "index.html"))) fail("本机 Web 前端未就绪");
   ensureDataZip();
-  const distDir = path.join(root, "shell", "dist");
-  fs.rmSync(distDir, { recursive: true, force: true });
-  fs.mkdirSync(distDir, { recursive: true });
-  run("unzip", ["-q", "-o", zip, "-d", distDir]);
   for (const TARGET of ["aarch64-apple-darwin", "x86_64-apple-darwin"]) {
     const isArm = TARGET === "aarch64-apple-darwin";
     const ARCH = isArm ? "arm64" : "x64";
@@ -186,29 +182,34 @@ function buildMacPackages() {
     run("sh", [path.join(root, "scripts", "platform", "make-dmg.sh"), appPath, dmg, "曹操传原版-高清重置"]);
     run("sh", [path.join(root, "scripts", "platform", "smoke-app.sh"), appBin, dataZip, "macos-" + ARCH]);
   }
-  if (process.env.EKD5_SKIP_IOS === "1") {
-    console.log("[release] 跳过 iOS 模拟器冒烟（EKD5_SKIP_IOS=1）");
-  } else {
-    console.log("[release] iOS 真机 IPA 构建 + 模拟器完整冒烟 @" + el());
-    const iosEnv = { EKD5_IOS_OUT_DIR: path.join(outDir, "手机安装包"), EKD5_IOS_PREFIX: name, EKD5_IOS_SKIP_WEB: "1" };
-    runShell("sh scripts/platform/ios-device.sh build", root, iosEnv);
-    runShell("sh scripts/platform/ios-device.sh smoke " + q(ensureDataZip()), root, iosEnv);
-  }
-  if (!process.env.EKD5_DATA_ZIP) fs.rmSync(dataZip, { force: true });
   macBuilt = true;
   console.log("[release] macOS 打包完成 @" + el());
 }
 
-if (await fetchWebZipWhenReady()) buildMacPackages();
+// 本机前端与 Windows 发布并行构建；macOS/IOS 共用同一份 shell/dist
+runShell("sh scripts/build-web.sh && node scripts/platform/stage.mjs", root);
+console.log("[release] 本机 Web 前端就绪 @" + el());
+ensureDataZip();
+let iosDone;
+if (process.env.EKD5_SKIP_IOS === "1") {
+  console.log("[release] 跳过 iOS 模拟器冒烟（EKD5_SKIP_IOS=1）");
+  iosDone = Promise.resolve(0);
+} else {
+  console.log("[release] iOS 真机 IPA 构建 + 模拟器完整冒烟 @" + el());
+  const iosEnv = { ...process.env, EKD5_IOS_OUT_DIR: path.join(outDir, "手机安装包"), EKD5_IOS_PREFIX: name, EKD5_IOS_SKIP_WEB: "1", EKD5_DATA_ZIP: dataZip };
+  const iosChild = spawn("sh", ["-c", "sh scripts/platform/ios-device.sh build && sh scripts/platform/ios-device.sh smoke " + q(dataZip)], { cwd: root, env: iosEnv, stdio: "inherit" });
+  iosDone = new Promise((resolve) => iosChild.on("close", (c) => resolve(c === null ? 1 : c)));
+}
+buildMacPackages();
 
-// ---------- 3. 等 Windows 发布完成（含 dists 取回） ----------
+// ---------- 3. 等 iOS 与 Windows 发布完成（含 dists 取回） ----------
+const iosExit = await iosDone;
+if (iosExit !== 0) fail("iOS 构建/冒烟失败（退出码 " + iosExit + "）");
+if (!process.env.EKD5_DATA_ZIP) { try { fs.rmSync(dataZip, { force: true }); } catch (_) {} }
 remoteExit = await remoteDone;
 console.log("[release] Windows 发布结束（退出码 " + remoteExit + "）@" + el());
 if (remoteExit !== 0) fail("Windows 发布构建失败（退出码 " + remoteExit + "）");
-if (!macBuilt) {
-  if (fs.existsSync(webZipLocal)) buildMacPackages();
-  else fail("未取到 Windows 网页包，无法构建 macOS 安装包");
-}
+if (!macBuilt) fail("macOS 未构建");
 
 // ---------- 4. Android 回退 ----------
 const apkPath = path.join(outDir, "手机安装包", name + "-Android.apk");
