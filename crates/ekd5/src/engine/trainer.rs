@@ -113,8 +113,7 @@ impl Catalog {
         self.anchor = None;
         let index = index.min(self.ids.len().saturating_sub(1));
         self.selected = self.ids.get(index).copied();
-        let top = self.top().clamp(index.saturating_sub(VISIBLE - 1), index)
-            .min(self.ids.len().saturating_sub(VISIBLE));
+        let top = top_of(index, self.ids.len(), VISIBLE);
         self.first = self.ids.get(top).copied();
     }
 
@@ -173,9 +172,9 @@ const TAB_X0: i32 = 52;
 const TAB_Y: i32 = 44;
 const TAB_W: i32 = 98;
 const TAB_H: i32 = 24;
-const VISIBLE: usize = 10;
+const VISIBLE: usize = 8;
 const LIST_START: i32 = 104;
-const LINE: i32 = 27;
+const LINE: i32 = 31;
 const FORM: (i32, i32, i32, i32) = (132, 144, 376, 192);
 const ACCEPT: (i32, i32, i32, i32) = (194, 288, 112, 32);
 const CANCEL: (i32, i32, i32, i32) = (334, 288, 112, 32);
@@ -185,18 +184,18 @@ fn filter_rect(i: usize) -> (i32, i32, i32, i32) {
 }
 
 fn row_button(row: usize) -> (i32, i32, i32, i32) {
-    (514, LIST_START + row as i32 * LINE, 74, 25)
+    (514, LIST_START + row as i32 * LINE, 74, 30)
 }
 
 const LIST_X: i32 = 52;
 const LIST_W: i32 = 160;
-const TERRAIN_LIST_X: i32 = 206;
-const TERRAIN_LIST_W: i32 = 380;
+const TERRAIN_LIST_X: i32 = 216;
+const TERRAIN_LIST_W: i32 = 372;
 const RX: i32 = 226;
 const RW: i32 = 360;
 const ROW_Y: i32 = 90;
-const ROW_H: i32 = 21;
-const LIST_ROWS: usize = 13;
+const ROW_H: i32 = 32;
+const EDIT_ROW_H: i32 = 21;
 const ADJ_Y: i32 = 408;
 const ADJ_H: i32 = 26;
 const ADJ_W: i32 = 80;
@@ -225,11 +224,27 @@ fn act_rect(i: usize) -> (i32, i32, i32, i32) {
 }
 
 fn top_of(sel: usize, len: usize, rows: usize) -> usize {
-    if len <= rows {
-        return 0;
+    sel.min(len.saturating_sub(1)) / rows * rows
+}
+
+const PAGER_Y: i32 = 354;
+const PAGER_H: i32 = 32;
+const TERRAIN_PAGER_X: i32 = 310;
+
+fn pager_buttons(x: i32) -> [(i32, i32, i32, i32); 2] {
+    [(x, PAGER_Y, 60, PAGER_H), (x + 110, PAGER_Y, 60, PAGER_H)]
+}
+
+fn page_target(x: i32, tap: (i32, i32), index: usize, len: usize) -> Option<usize> {
+    let [prev, next] = pager_buttons(x);
+    let top = top_of(index, len, VISIBLE);
+    if inside(tap, prev) {
+        Some(if top > 0 { top - VISIBLE } else { index })
+    } else if inside(tap, next) {
+        Some(if top + VISIBLE < len { top + VISIBLE } else { index })
+    } else {
+        None
     }
-    let page = (sel / rows) * rows;
-    page.min(len.saturating_sub(rows))
 }
 
 fn draw_button(scr: &mut Screen, f: &Font, r: (i32, i32, i32, i32), label: &str, enabled: bool, hover: bool, hc: u8) {
@@ -961,6 +976,35 @@ impl<A: Assets> Engine<A> {
         }
     }
 
+    fn turn_trainer_page(&self, ui: &mut TrainerUi, tap: (i32, i32)) -> bool {
+        if ui.editing { return false; }
+        if ui.page == PAGE_TERRAIN {
+            if let Some(index) = page_target(LIST_X, tap, ui.terrain_row, self.trainer_move_rows()) {
+                ui.terrain_row = index;
+                return true;
+            }
+        }
+        let x = if ui.page == PAGE_TERRAIN { TERRAIN_PAGER_X } else { LIST_X };
+        if ui.inventory {
+            if let Some(index) = page_target(x, tap, ui.inv_sel, self.inventory.len()) {
+                ui.inv_sel = index;
+                return true;
+            }
+            return false;
+        }
+        let list = &mut ui.catalogs[ui.page];
+        let current = list.position(list.selected).unwrap_or(0);
+        let Some(index) = page_target(x, tap, current, list.ids.len()) else { return false };
+        if index != current {
+            list.select(index);
+            if let Some(id) = list.selected {
+                if ui.page == PAGE_JOB { ui.job_sel = id; }
+                if ui.page == PAGE_TERRAIN { ui.terrain_sel = id; }
+            }
+        }
+        true
+    }
+
     fn update_catalog(&mut self, ui: &mut TrainerUi) {
         let inp = &self.input;
         let pr = inp.pressed;
@@ -970,8 +1014,8 @@ impl<A: Assets> Engine<A> {
         let page = ui.page;
         if ui.editing {
             if let Some((x, y)) = tap {
-                if x >= LIST_X && y >= ROW_Y && y < ROW_Y + OFFICER_FIELDS as i32 * ROW_H {
-                    ui.officer_row = ((y - ROW_Y) / ROW_H) as usize;
+                if x >= RX && y >= ROW_Y && y < ROW_Y + OFFICER_FIELDS as i32 * EDIT_ROW_H {
+                    ui.officer_row = ((y - ROW_Y) / EDIT_ROW_H) as usize;
                 }
             }
             if pr & key::UP != 0 { ui.officer_row = (ui.officer_row + OFFICER_FIELDS - 1) % OFFICER_FIELDS; }
@@ -1053,7 +1097,7 @@ impl<A: Assets> Engine<A> {
     pub fn update_trainer(&mut self) {
         let Some(mut ui) = self.trainer_ui.take() else { return };
         let inp = self.input.clone();
-        let cancel = inp.cancel || inp.alt || inp.pressed & key::CANCEL != 0;
+        let cancel = inp.alt || inp.pressed & key::CANCEL != 0 || (inp.cancel && inp.mouse.is_none());
         let tap = if inp.tap { inp.mouse } else { None };
         if ui.action.is_some() {
             if inp.pressed & key::LEFT != 0 { ui.confirm_sel = 0; }
@@ -1080,6 +1124,11 @@ impl<A: Assets> Engine<A> {
             return;
         }
         if let Some((mx, my)) = tap {
+            if self.turn_trainer_page(&mut ui, (mx, my)) {
+                ui.message.clear();
+                self.trainer_ui = Some(ui);
+                return;
+            }
             if my >= TAB_Y && my < TAB_Y + TAB_H {
                 for i in 0..PAGE_COUNT {
                     if mx >= TAB_X0 + i as i32 * TAB_W && mx < TAB_X0 + (i + 1) as i32 * TAB_W {
@@ -1138,7 +1187,7 @@ impl<A: Assets> Engine<A> {
                     PAGE_JOB => {
                         let list = &mut ui.catalogs[PAGE_JOB];
                         let row = ((my - ROW_Y) / ROW_H) as usize;
-                        if mx >= LIST_X && mx < LIST_X + LIST_W && row < LIST_ROWS {
+                        if mx >= LIST_X && mx < LIST_X + LIST_W && row < VISIBLE {
                             if let Some(&id) = list.ids.get(list.top() + row) {
                                 ui.job_sel = id;
                                 list.select(list.top() + row);
@@ -1152,13 +1201,13 @@ impl<A: Assets> Engine<A> {
                     PAGE_TERRAIN => {
                         let rows = self.trainer_move_rows();
                         let row = ((my - ROW_Y) / ROW_H) as usize;
-                        if mx >= LIST_X && mx < LIST_X + LIST_W && row < LIST_ROWS && rows > 0 {
-                            let top = top_of(ui.terrain_row.min(rows - 1), rows, LIST_ROWS);
+                        if mx >= LIST_X && mx < LIST_X + LIST_W && row < VISIBLE && rows > 0 {
+                            let top = top_of(ui.terrain_row.min(rows - 1), rows, VISIBLE);
                             if top + row < rows {
                                 ui.terrain_row = top + row;
                                 self.sounds.push(Sound::Effect("SE00.WAV".into()));
                             }
-                        } else if mx >= TERRAIN_LIST_X && mx < TERRAIN_LIST_X + TERRAIN_LIST_W && row < LIST_ROWS {
+                        } else if mx >= TERRAIN_LIST_X && mx < TERRAIN_LIST_X + TERRAIN_LIST_W && row < VISIBLE {
                             let list = &mut ui.catalogs[PAGE_TERRAIN];
                             if let Some(&id) = list.ids.get(list.top() + row) {
                                 ui.terrain_sel = id;
@@ -1389,10 +1438,10 @@ impl<A: Assets> Engine<A> {
                     let ranges = ["0..50", "0..50", "0..50", "0..50", "0..50", "0..255", "0..255", "0..255", "0..255", "0..255", "1..50", "兵种表", "1..500", "0..250"];
                     draw_text(scr, f, RX, ROW_Y - 20, &format!("人物 {p}  {}", persons[*p].name), navy);
                     for row in 0..OFFICER_FIELDS {
-                        let y = ROW_Y + row as i32 * ROW_H;
+                        let y = ROW_Y + row as i32 * EDIT_ROW_H;
                         let selected = row == ui.officer_row.min(OFFICER_FIELDS - 1);
                         if selected {
-                            scr.fill(RX - 4, y - 1, RW + 8, ROW_H, sel_bg);
+                            scr.fill(RX - 4, y - 1, RW + 8, EDIT_ROW_H, sel_bg);
                         }
                         let c = if selected { white } else { TEXT };
                         draw_text(scr, f, RX + 4, y, OFFICER_LABELS[row], c);
@@ -1437,7 +1486,7 @@ impl<A: Assets> Engine<A> {
                     let r = row_button(row);
                     draw_button(scr, f, r, button, *enabled, hover_m.is_some_and(|m| inside(m, r)), hc);
                 }
-                draw_text(scr, f, LIST_X, 411, &format!("{} / {}", list.position(list.selected).map_or(0, |v| v + 1), list.ids.len()), navy);
+
             }
             PAGE_JOB => {
                 let list = &ui.catalogs[PAGE_JOB];
@@ -1445,10 +1494,10 @@ impl<A: Assets> Engine<A> {
                 draw_text(scr, f, LIST_X, ROW_Y - 20, &format!("兵种（{}）", n), navy);
                 if n > 0 {
                     let sel = ui.job_sel;
-                    for (row, &k) in list.ids.iter().skip(list.top()).take(LIST_ROWS).enumerate() {
-                        let y = ROW_Y + row as i32 * ROW_H;
+                    for (row, &k) in list.ids.iter().skip(list.top()).take(VISIBLE).enumerate() {
+                        let y = ROW_Y + row as i32 * ROW_H + 6;
                         if k == sel {
-                            scr.fill(LIST_X - 2, y - 1, LIST_W - 2, ROW_H, sel_bg);
+                            scr.fill(LIST_X - 2, y - 6, LIST_W - 2, ROW_H, sel_bg);
                         }
                         let label = format!("{:>2} {}", k, job_name_of(k));
                         draw_text(scr, f, LIST_X, y, &label, if k == sel { white } else { TEXT });
@@ -1460,13 +1509,13 @@ impl<A: Assets> Engine<A> {
                         jobs_snapshot.get(job * 27 + off).copied().unwrap_or(0)
                     };
                     draw_text(scr, f, RX, ROW_Y - 20, &format!("兵种 {job} 成长设定"), navy);
-                    draw_text(scr, f, RX, 300, "成长档 0=-  1=C  2=B  3=A  4=S", navy);
+                    draw_text(scr, f, RX, 360, "成长档 0=-  1=C  2=B  3=A  4=S", navy);
                     let ranges = ["0..4", "0..4", "0..4", "0..4", "0..4", "0..10", "0..10", "1..10"];
                     for i in 0..JOB_FIELDS {
-                        let y = ROW_Y + i as i32 * ROW_H;
+                        let y = ROW_Y + i as i32 * ROW_H + 6;
                         let selected = i == row;
                         if selected {
-                            scr.fill(RX - 4, y - 1, RW + 8, ROW_H, sel_bg);
+                            scr.fill(RX - 4, y - 6, RW + 8, ROW_H, sel_bg);
                         }
                         let c = if selected { white } else { TEXT };
                         draw_text(scr, f, RX + 4, y, JOB_LABELS[i], c);
@@ -1479,12 +1528,12 @@ impl<A: Assets> Engine<A> {
                 draw_text(scr, f, LIST_X, ROW_Y - 20, "选择兵种", navy);
                 if terrain_rows > 0 {
                     let rowsel = ui.terrain_row.min(terrain_rows - 1);
-                    let top = top_of(rowsel, terrain_rows, LIST_ROWS);
-                    for row in 0..LIST_ROWS.min(terrain_rows.saturating_sub(top)) {
+                    let top = top_of(rowsel, terrain_rows, VISIBLE);
+                    for row in 0..VISIBLE.min(terrain_rows.saturating_sub(top)) {
                         let k = top + row;
-                        let y = ROW_Y + row as i32 * ROW_H;
+                        let y = ROW_Y + row as i32 * ROW_H + 6;
                         if k == rowsel {
-                            scr.fill(LIST_X - 2, y - 1, LIST_W - 2, ROW_H, sel_bg);
+                            scr.fill(LIST_X - 2, y - 6, LIST_W - 2, ROW_H, sel_bg);
                         }
                         let jidx = if k < 13 { k * 3 } else { 0x1A + k };
                         let label = job_names.get(jidx).cloned().unwrap_or_else(|| format!("类型{k}"));
@@ -1495,10 +1544,10 @@ impl<A: Assets> Engine<A> {
                     draw_text(scr, f, TERRAIN_LIST_X, ROW_Y - 20, "选择地形", navy);
                     draw_text(scr, f, TERRAIN_LIST_X + 190, ROW_Y - 20, "效果", if ui.terrain_field == 0 { yellow } else { dark });
                     draw_text(scr, f, TERRAIN_LIST_X + 300, ROW_Y - 20, "消耗", if ui.terrain_field == 1 { yellow } else { dark });
-                    for (row, &k) in list.ids.iter().skip(list.top()).take(LIST_ROWS).enumerate() {
-                        let y = ROW_Y + row as i32 * ROW_H;
+                    for (row, &k) in list.ids.iter().skip(list.top()).take(VISIBLE).enumerate() {
+                        let y = ROW_Y + row as i32 * ROW_H + 6;
                         if k == tsel {
-                            scr.fill(TERRAIN_LIST_X - 2, y - 1, TERRAIN_LIST_W, ROW_H, sel_bg);
+                            scr.fill(TERRAIN_LIST_X - 2, y - 6, TERRAIN_LIST_W, ROW_H, sel_bg);
                         }
                         let nm = terrain_names.get(k).cloned().unwrap_or_else(|| format!("地形{k}"));
                         let base = rowsel * 60 + k;
@@ -1510,19 +1559,41 @@ impl<A: Assets> Engine<A> {
                         let ct = if cost == 0xFF { "×".to_string() } else { format!("{cost}") };
                         draw_text(scr, f, TERRAIN_LIST_X + 300, y, &ct, if k == tsel && ui.terrain_field == 1 { yellow } else { c });
                     }
-                    if !list.ids.is_empty() {
+                    if !list.ids.is_empty() && ui.message.is_empty() {
                         let job = job_name_of(if rowsel < 13 { rowsel * 3 } else { 0x1A + rowsel });
                         let terrain = terrain_names.get(tsel).map_or("地形", String::as_str);
                         let cost = if terrain_sel_val.1 == 0xFF { "×".into() } else { terrain_sel_val.1.to_string() };
                         let result = format!("{job} / {terrain}  效果 {}%  消耗 {cost}（×不可通行）", terrain_sel_val.0 as i32 * 10);
-                        draw_text(scr, f, LIST_X, MSG_Y - 18, &result, navy);
+                        draw_text(scr, f, LIST_X, MSG_Y, &result, navy);
                     }
                 }
             }
             _ => {}
         }
+        if !ui.editing {
+            let mut draw_pager = |x: i32, index: usize, len: usize| {
+                let top = top_of(index, len, VISIBLE);
+                let [prev, next] = pager_buttons(x);
+                for (r, label, enabled) in [(prev, "上一页", top > 0), (next, "下一页", top + VISIBLE < len)] {
+                    draw_button(scr, f, r, label, enabled, hover_m.is_some_and(|m| inside(m, r)), hc);
+                }
+                let page = if len == 0 { 0 } else { top / VISIBLE + 1 };
+                let count = format!("{page}/{}", len.div_ceil(VISIBLE));
+                draw_text(scr, f, x + 85 - text_w(&count) / 2, PAGER_Y + 8, &count, navy);
+            };
+            if ui.page == PAGE_TERRAIN {
+                draw_pager(LIST_X, ui.terrain_row, terrain_rows);
+            }
+            let list = &ui.catalogs[ui.page];
+            let (index, len) = if ui.inventory {
+                (ui.inv_sel, inventory_len)
+            } else {
+                (list.position(list.selected).unwrap_or(0), list.ids.len())
+            };
+            draw_pager(if ui.page == PAGE_TERRAIN { TERRAIN_PAGER_X } else { LIST_X }, index, len);
+        }
         if ui.page >= PAGE_JOB && ui.catalogs[ui.page].ids.is_empty() {
-            draw_text(scr, f, if ui.page == PAGE_JOB { LIST_X } else { TERRAIN_LIST_X }, 104, "没有匹配项", navy);
+            draw_text(scr, f, if ui.page == PAGE_JOB { LIST_X } else { TERRAIN_LIST_X + 16 }, 104, "没有匹配项", navy);
         }
         if !ui.message.is_empty() && dialog.is_none() {
             scr.fill(LIST_X, MSG_Y - 4, 536, 24, navy);
@@ -1762,6 +1833,10 @@ mod tests {
             e.set_input(key::TAB, mouse, false);
             e.update_trainer();
             assert_eq!(e.trainer_ui.as_ref().unwrap().page, PAGE_ITEM);
+            e.set_input(0, mouse, false);
+            e.set_pointer_events(false, true);
+            e.update_trainer();
+            assert!(e.trainer_ui.is_some());
             e.set_input(0, mouse, false);
             e.set_pointer_kind(true, true);
             e.update_trainer();
@@ -2510,6 +2585,41 @@ mod tests {
                 press(&mut e, key::CANCEL);
             }
         }
+    }
+
+    #[test]
+    fn trainer_pagers_are_independent_of_rows_filters_and_actions() {
+        let Some(mut e) = data_engine() else { return };
+        e.trainer_on = true;
+        e.open_camp(1);
+        assert!(e.open_trainer());
+        for page in 0..PAGE_COUNT {
+            e.trainer_ui.as_mut().unwrap().page = page;
+            let x = if page == PAGE_TERRAIN { TERRAIN_PAGER_X } else { LIST_X };
+            let [prev, next] = pager_buttons(x);
+            let len = e.trainer_ui.as_ref().unwrap().catalogs[page].ids.len();
+            assert!(len > VISIBLE);
+            for i in 1..len.div_ceil(VISIBLE) {
+                tap(&mut e, next);
+                let ui = e.trainer_ui.as_ref().unwrap();
+                assert_eq!(ui.catalogs[page].top(), i * VISIBLE);
+                assert!(ui.action.is_none() && !ui.editing);
+            }
+            tap(&mut e, next);
+            assert_eq!(e.trainer_ui.as_ref().unwrap().catalogs[page].top(), top_of(len - 1, len, VISIBLE));
+            tap(&mut e, prev);
+            assert_eq!(e.trainer_ui.as_ref().unwrap().catalogs[page].top(), top_of(len - 1, len, VISIBLE) - VISIBLE);
+            e.trainer_set_input("12".into());
+            tap(&mut e, next);
+            assert_eq!(e.trainer_ui.as_ref().unwrap().catalogs[page].top(), 0);
+            e.trainer_set_input(String::new());
+            assert_eq!(e.trainer_ui.as_ref().unwrap().catalogs[page].ids.len(), len);
+        }
+        let selected = e.trainer_ui.as_ref().unwrap().terrain_sel;
+        tap(&mut e, pager_buttons(LIST_X)[1]);
+        let ui = e.trainer_ui.as_ref().unwrap();
+        assert_eq!(ui.terrain_row, VISIBLE);
+        assert_eq!(ui.terrain_sel, selected);
     }
 
     #[test]

@@ -180,6 +180,8 @@ impl<A: Assets> Engine<A> {
             }
             camp.view = CampView::Field;
             self.camp_action(k);
+            self.camp = Some(camp);
+            return true;
         }
         // 获取头像图期间等待后再显示台词（以前第一次按下时没有台词直接关闭，需要按两次）
         if let CampView::Saying(pages, ask) = &camp.view {

@@ -213,12 +213,17 @@ impl<A: Assets> Engine<A> {
                 return;
             }
         }
+        let tab_hit = inp.tap && inp.mouse.is_some_and(|m| {
+            TABS.iter().any(|t| inside(m, (t.2, t.3, t.4, TAB_H)))
+        });
         if ui.item.is_some() {
             if tap || inp.alt || inp.pressed & key::CANCEL != 0 {
                 ui.item = None;
             }
-            self.info_ui = Some(ui);
-            return;
+            if !tab_hit {
+                self.info_ui = Some(ui);
+                return;
+            }
         }
         let n = ui.list.len();
         let mut close = inp.pressed & key::CANCEL != 0;
@@ -229,7 +234,7 @@ impl<A: Assets> Engine<A> {
                 _ => o.acc.map(|a| (a, 1)),
             }
         };
-        if inp.tap || inp.alt {
+        if inp.tap {
             if let Some(m) = inp.mouse {
                 if let Some(t) = TABS.iter().find(|t| inside(m, (t.2, t.3, t.4, TAB_H))) {
                     if ui.tab != t.0 {
@@ -737,5 +742,36 @@ fn draw_unit_traits(
         }
         trait_text(scr, f, left, top, &line, TEXT);
         top += spacing;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::assets::DirAssets;
+
+    #[test]
+    fn every_tab_switches_once_even_with_hint_or_item_open() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let mut e = Engine::new(DirAssets::new(path));
+        assert!(e.load_base());
+        e.open_info(vec![Who::Person(0)], 0);
+        for &(tab, _, x, y, _) in TABS.iter().cycle().take(20) {
+            let pos = Some((x + 8, y + 8));
+            e.set_input(key::DRAG, pos, true);
+            e.update_info();
+            e.set_input(0, pos, false);
+            e.set_pointer_events(true, false);
+            e.update_info();
+            let ui = e.info_ui.as_mut().unwrap();
+            assert_eq!(ui.tab, tab);
+            assert!(!ui.hint && ui.item.is_none());
+            if tab == 1 { ui.item = Some((0, 1, None)); }
+        }
+        e.info_ui.as_mut().unwrap().item = Some((0, 1, None));
+        e.set_input(0, Some((CLOSE_BTN.0 + 4, CLOSE_BTN.1 + 4)), false);
+        e.set_pointer_events(true, false);
+        e.update_info();
+        assert!(e.info_ui.as_ref().unwrap().item.is_none());
     }
 }

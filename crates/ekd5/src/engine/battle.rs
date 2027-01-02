@@ -308,6 +308,14 @@ struct Drag {
     legacy_decide: bool,
 }
 
+struct ListDrag {
+    start_y: i32,
+    start_top: usize,
+    moved: bool,
+    row: usize,
+    legacy_decide: bool,
+}
+
 pub struct Battle {
     pub map_no: usize,
     pub map: Option<Pic>,
@@ -525,16 +533,14 @@ pub struct Battle {
     pub tool_pic: Option<Rc<Pic>>,
     /// 选择策略目标时给光标显示效果范围的格
     pub strat_aim: Option<(i32, i32)>,
-    /// 策略·道具列表滚动状态（最上行，选中行，拖动中：起始 y·起始 top·是否移动·按下的行）
+    /// 策略·道具列表滚动状态
     list_top: usize,
     list_sel: usize,
-    list_drag: Option<(i32, usize, bool, usize)>,
+    list_drag: Option<ListDrag>,
     /// 打开武将信息窗请求（部队）— 长按·右键点击（原版 FUN_0047b36a）
     pub open_info: Option<usize>,
     /// 是否点过部队（首次说明用）
     pub unit_tapped: bool,
-    /// 直到打开信息窗的按压结束前忽略轻触
-    suppress_tap: bool,
     /// 获得物品演出（部队，物品，tick）— 原版 FUN_0045b8fb：32×32 图像在部队格上方浮起 8 单位
     pub item_rise: Option<(usize, u8, u32)>,
     pub item_pic: Option<Rc<Pic>>,
@@ -789,7 +795,6 @@ impl Battle {
             list_sel: 0,
             list_drag: None,
             unit_tapped: false,
-            suppress_tap: false,
             item_rise: None,
             item_pic: None,
             event_unit: None,
@@ -3196,8 +3201,7 @@ impl Battle {
                 }
                 self.drag_pan(mx, my);
             } else if let Some(drag) = self.drag.take() {
-                let jitter = drag.menu && (mx - drag.start.0).abs() + (my - drag.start.1).abs() <= 24;
-                if !drag.moved && (inp.tap || drag.legacy_decide || jitter) {
+                if !drag.moved && (inp.tap || drag.legacy_decide) {
                     tapped = Some(self.cell_at_screen(mx, my));
                 }
             } else if inp.tap {
@@ -3230,7 +3234,7 @@ impl Battle {
     /// 新一次按下开始前重置拖动起点（Web pointerdown 调用，避免沿用上一手势的 drag）。
     pub fn drag_begin(&mut self, mx: i32, my: i32) {
         self.drag = None;
-        if self.duel.is_some() || self.suppress_tap || matches!(self.phase, Phase::StratList { .. } | Phase::ToolList { .. } | Phase::Sys { .. }) {
+        if self.duel.is_some() || matches!(self.phase, Phase::StratList { .. } | Phase::ToolList { .. } | Phase::Sys { .. }) {
             return;
         }
         // 必须按下时就排除 UI，快速拖动可能在第一个 tick 前已移出按钮。
@@ -3282,14 +3286,6 @@ impl Battle {
             self.end_player_turn();
             return true;
         }
-        // 关闭信息窗的按压忽略到松手为止
-        if self.suppress_tap {
-            self.drag = None;
-            if inp.held & (key::DECIDE | key::DRAG) != 0 || inp.click {
-                return false;
-            }
-            self.suppress_tap = false;
-        }
         let mut tapped = self.drag_input(inp);
         let prev_hover = self.hover_cell;
         self.hover_cell = if inp.hover { inp.mouse.map(|(mx, my)| self.cell_at_screen(mx, my)) } else { None };
@@ -3309,7 +3305,7 @@ impl Battle {
             self.phase,
             Phase::Deploy | Phase::PlayerIdle | Phase::Selected { .. } | Phase::Peek { .. } | Phase::Targeting { .. } | Phase::StratTarget { .. } | Phase::ToolTarget { .. }
         );
-        if scroll_ok && inp.hover && self.drag.is_none() && inp.held & (key::DECIDE | key::DRAG) == 0 {
+        if scroll_ok && inp.hover && !inp.tap && !inp.alt && !inp.cancel && self.drag.is_none() && inp.held & (key::DECIDE | key::DRAG) == 0 {
             if let Some((mx, my)) = inp.mouse {
                 if !self.pointer_over_ui(mx, my) {
                     const EDGE: i32 = 48;
@@ -3387,7 +3383,6 @@ impl Battle {
             }) {
                 self.phase = self.idle_phase();
                 self.open_info = Some(u);
-                self.suppress_tap = true;
                 self.drag = None;
                 return false;
             }
@@ -3396,7 +3391,6 @@ impl Battle {
                 && inp.mouse.is_some_and(|(mx, my)| !self.pointer_over_ui(mx, my))
             {
                 self.phase = self.sys_end_confirm(true);
-                self.suppress_tap = true;
                 self.drag = None;
                 return false;
             }
@@ -4152,7 +4146,7 @@ impl Battle {
             return PopupPick::Close;
         }
         if n == 0 {
-            return if tap_any { PopupPick::Close } else { PopupPick::None };
+            return if tap_any && !inp.click { PopupPick::Close } else { PopupPick::None };
         }
         let max_top = n.saturating_sub(LIST_VIS);
         self.list_sel = self.list_sel.min(n - 1);
@@ -4196,7 +4190,8 @@ impl Battle {
                 }
             }
         }
-        if let Some((sy, stop, moved, k)) = self.list_drag {
+        if let Some(drag) = self.list_drag.take() {
+            let ListDrag { start_y: sy, start_top: stop, moved, row: k, legacy_decide } = drag;
             match inp.mouse {
                 Some((_, my)) if inp.held & (key::DECIDE | key::DRAG) != 0 => {
                     if k == usize::MAX && n > LIST_VIS {
@@ -4205,7 +4200,7 @@ impl Battle {
                         let pos = (my - (row_y0 + 20)).clamp(0, th);
                         self.list_top = ((pos as usize * max_top) / th as usize).min(max_top);
                         self.list_sel = self.list_sel.clamp(self.list_top, (self.list_top + LIST_VIS - 1).min(n - 1));
-                        self.list_drag = Some((sy, stop, true, usize::MAX));
+                        self.list_drag = Some(ListDrag { moved: true, ..drag });
                         return PopupPick::None;
                     }
                     let moved = moved || (n > LIST_VIS && (my - sy).abs() >= LIST_ROW_H / 2);
@@ -4213,20 +4208,19 @@ impl Battle {
                         let t = stop as i32 - (my - sy) / LIST_ROW_H;
                         self.list_top = t.clamp(0, max_top as i32) as usize;
                         self.list_sel = self.list_sel.clamp(self.list_top, (self.list_top + LIST_VIS - 1).min(n - 1));
-                    } else if n <= LIST_VIS && my >= row_y0 && my < row_y1 {
+                    } else if legacy_decide && n <= LIST_VIS && my >= row_y0 && my < row_y1 {
                         let cur_k = self.list_top + ((my - row_y0) / LIST_ROW_H) as usize;
                         if cur_k < n {
                             self.list_sel = cur_k;
-                            self.list_drag = Some((sy, stop, false, cur_k));
+                            self.list_drag = Some(ListDrag { row: cur_k, ..drag });
                             return PopupPick::None;
                         }
                     }
-                    self.list_drag = Some((sy, stop, moved, k));
+                    self.list_drag = Some(ListDrag { moved, ..drag });
                     return PopupPick::None;
                 }
                 _ => {
-                    self.list_drag = None;
-                    if !moved {
+                    if !moved && (inp.tap || legacy_decide) {
                         let pick_k = inp
                             .mouse
                             .and_then(|(mx, my)| {
@@ -4234,8 +4228,8 @@ impl Battle {
                                 (mx >= bx && mx < right_limit && my >= row_y0 && my < row_y1)
                                     .then(|| self.list_top + ((my - row_y0) / LIST_ROW_H) as usize)
                             })
-                            .unwrap_or(k);
-                        if pick_k < n {
+                            .unwrap_or(usize::MAX);
+                        if pick_k < n && (legacy_decide || pick_k == k) {
                             self.list_sel = pick_k;
                             return PopupPick::Row(pick_k);
                         }
@@ -4246,9 +4240,9 @@ impl Battle {
         }
         if tap_any {
             if let Some((mx, my)) = inp.mouse {
-                if inp.click {
+                if inp.click || inp.tap {
                     if mx < bx || mx >= bx + w || my < by || my >= by + h {
-                        return PopupPick::Close;
+                        return if inp.tap { PopupPick::Close } else { PopupPick::None };
                     }
                     if n > LIST_VIS && mx >= bx + w - 28 {
                         if my < row_y0 + 20 {
@@ -4262,7 +4256,12 @@ impl Battle {
                             let pos = (my - (row_y0 + 20)).clamp(0, th);
                             self.list_top = ((pos as usize * max_top) / th as usize).min(max_top);
                             self.list_sel = self.list_sel.clamp(self.list_top, (self.list_top + LIST_VIS - 1).min(n - 1));
-                            self.list_drag = Some((my, self.list_top, true, usize::MAX));
+                            if inp.click {
+                                self.list_drag = Some(ListDrag {
+                                    start_y: my, start_top: self.list_top, moved: true,
+                                    row: usize::MAX, legacy_decide: false,
+                                });
+                            }
                         }
                         return PopupPick::None;
                     }
@@ -4270,8 +4269,12 @@ impl Battle {
                         let k = self.list_top + ((my - row_y0) / LIST_ROW_H) as usize;
                         if k < n {
                             self.list_sel = k;
+                            if inp.tap { return PopupPick::Row(k); }
                             // 松手时确定（期间上下拖动则滚动，防止误点进入目标选择窗）
-                            self.list_drag = Some((my, self.list_top, false, k));
+                            self.list_drag = Some(ListDrag {
+                                start_y: my, start_top: self.list_top, moved: false,
+                                row: k, legacy_decide: inp.held & key::DECIDE != 0,
+                            });
                         }
                     }
                     return PopupPick::None;
@@ -7484,6 +7487,51 @@ mod tests {
         let mut on2 = Screen::default();
         b.render(&mut on2, None, 999999, 1400.0);
         assert_eq!(on2.px[(cy * 640 + cx + 10) as usize], 18, "1400ms 光标框应再次可见");
+    }
+
+    #[test]
+    fn popup_fast_tap_uses_hit_row_and_drag_release_does_not_pick() {
+        let mut b = Battle::new(0, Rc::new(vec![]), Rc::new(vec![]));
+        let n = LIST_VIS + 3;
+        let (x, y, _, _) = b.strat_box(n);
+        let pos = Some((x + 40, y + 34 + 2 * LIST_ROW_H));
+        let tap = Input { mouse: pos, tap: true, ..Default::default() };
+        assert!(matches!(b.step_popup_list(n, &tap, true, false), PopupPick::Row(2)));
+        let down = Input { mouse: pos, click: true, held: key::DRAG, ..Default::default() };
+        assert!(matches!(b.step_popup_list(n, &down, true, false), PopupPick::None));
+        let moved = Input { mouse: Some((x + 40, y + 34)), held: key::DRAG, ..Default::default() };
+        assert!(matches!(b.step_popup_list(n, &moved, false, false), PopupPick::None));
+        assert_eq!(b.list_top, 2);
+        let up = Input { mouse: moved.mouse, ..Default::default() };
+        assert!(matches!(b.step_popup_list(n, &up, false, false), PopupPick::None));
+        assert!(b.list_drag.is_none());
+        let outside = Input { mouse: Some((0, 0)), ..down };
+        assert!(matches!(b.step_popup_list(n, &outside, true, false), PopupPick::None));
+        let close = Input { mouse: outside.mouse, tap: true, ..Default::default() };
+        assert!(matches!(b.step_popup_list(n, &close, true, false), PopupPick::Close));
+    }
+
+    #[test]
+    fn one_tap_moves_after_selection_and_info_release_cannot_move() {
+        let Some(mut b) = test_battle() else { return };
+        let u = spawn(&mut b, 0, Side::Player, 0, 10, 4, 4);
+        b.phase = Phase::PlayerIdle;
+        let pos = |x: i32| Some((x * CELL + CELL / 2, 4 * CELL + CELL / 2));
+        let tap = |x| Input { mouse: pos(x), tap: true, ..Default::default() };
+        b.update_player(&tap(4));
+        assert!(matches!(b.phase, Phase::Selected { .. }));
+        b.update_player(&Input { mouse: pos(5), held: key::DRAG, click: true, ..Default::default() });
+        b.update_player(&Input { mouse: pos(5), ..Default::default() });
+        assert!(matches!(b.phase, Phase::Selected { .. }));
+        b.update_player(&tap(5));
+        assert!(matches!(b.phase, Phase::Moving { unit, .. } if unit == u));
+        b.phase = Phase::PlayerIdle;
+        b.update_player(&Input { mouse: pos(4), alt: true, ..Default::default() });
+        assert_eq!(b.open_info.take(), Some(u));
+        b.update_player(&tap(4));
+        assert!(matches!(b.phase, Phase::Selected { .. }));
+        b.update_player(&tap(5));
+        assert!(matches!(b.phase, Phase::Moving { .. }));
     }
 
     #[test]

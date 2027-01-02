@@ -84,7 +84,7 @@ impl ListBox {
         let n = self.rows.len();
         self.hover_arrow = None;
         if n == 0 {
-            return if inp.pressed & key::CANCEL != 0 || tapped { Pick::Cancel } else { Pick::None };
+            return if inp.pressed & key::CANCEL != 0 || (tapped && !inp.click) { Pick::Cancel } else { Pick::None };
         }
         let keys = inp.pressed & (key::DOWN | key::UP | key::PAGEUP | key::PAGEDOWN) != 0;
         if inp.pressed & key::DOWN != 0 {
@@ -145,7 +145,10 @@ impl ListBox {
                 }
                 _ => {
                     self.drag = None;
-                    if !moved && k < n {
+                    if !moved && inp.tap && k < n && inp.mouse.is_some_and(|(x, y)| {
+                        let row_y = self.y + 32 + (k - self.top) as i32 * ROW;
+                        (self.x..self.x + self.w).contains(&x) && (row_y..row_y + ROW).contains(&y)
+                    }) {
                         self.sel = k;
                         return if self.rows[k].2 { Pick::Row(k) } else { Pick::None };
                     }
@@ -161,12 +164,14 @@ impl ListBox {
                 let top_y = self.y + 32;
                 // 上/下翻页箭头
                 if mx >= self.x + self.w - 40 && mx < self.x + self.w && my >= self.y && my < self.y + 28 && self.top > 0 {
+                    if inp.click { return Pick::None; }
                     self.top = self.top.saturating_sub(self.visible);
                     self.sel = self.top;
                     return Pick::None;
                 }
                 let bottom = top_y + self.rows.len().min(self.visible) as i32 * ROW;
                 if mx >= self.x + self.w - 40 && mx < self.x + self.w && my >= bottom && my < bottom + 24 && self.top + self.visible < n {
+                    if inp.click { return Pick::None; }
                     self.top = (self.top + self.visible).min(n - 1);
                     self.sel = self.top;
                     return Pick::None;
@@ -185,7 +190,7 @@ impl ListBox {
                     }
                 }
                 if mx < self.x || mx >= self.x + self.w || my < self.y || my >= self.y + self.height() {
-                    return Pick::Cancel;
+                    return if inp.click { Pick::None } else { Pick::Cancel };
                 }
                 return Pick::None;
             }
@@ -245,6 +250,20 @@ mod tests {
 
     fn input_at(x: i32, y: i32) -> Input {
         Input { mouse: Some((x, y)), hover: true, mouse_moved: true, ..Default::default() }
+    }
+
+    #[test]
+    fn listbox_only_commits_a_tap_and_closes_on_release() {
+        let mut list = ListBox::new("测试", 200);
+        list.push("甲", "", true);
+        let row = Some((list.x + 20, list.y + 36));
+        let down = Input { mouse: row, click: true, held: key::DRAG, ..Default::default() };
+        assert!(matches!(list.update(&down, true), Pick::None));
+        assert!(matches!(list.update(&Input { mouse: row, ..Default::default() }, false), Pick::None));
+        assert!(matches!(list.update(&Input { mouse: row, tap: true, ..Default::default() }, true), Pick::Row(0)));
+        let outside = Some((0, 0));
+        assert!(matches!(list.update(&Input { mouse: outside, ..down }, true), Pick::None));
+        assert!(matches!(list.update(&Input { mouse: outside, tap: true, ..Default::default() }, true), Pick::Cancel));
     }
 
     #[test]

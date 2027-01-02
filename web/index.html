@@ -108,11 +108,16 @@ body.rotccw #app { left: 0; top: 100vh; transform: rotate(-90deg); }
 .panelTitle { font-size: 20px; font-weight: 700; color: #4c2e1b; letter-spacing: 4px; text-align: center; padding-bottom: 8px; border-bottom: 1px solid #876b49; margin-bottom: 2px; flex: none; }
 .modal { display: none; position: fixed; inset: 0; z-index: 35; background: rgba(16,11,7,.62); align-items: center; justify-content: center; box-sizing: border-box; touch-action: auto;
   padding: max(var(--modal-gap), env(safe-area-inset-top)) max(var(--modal-gap), env(safe-area-inset-right)) max(var(--modal-gap), env(safe-area-inset-bottom)) max(var(--modal-gap), env(safe-area-inset-left)); }
-#trainerQuery, #trainerLevel {
+#trainerQuery, #trainerLevel, #trainerQueryLabel, #trainerClear {
   position: absolute; z-index: 2; box-sizing: border-box; padding: 0 4px;
   background: #263c56; color: #fff; border: 1px solid #96a4b6; border-radius: 0;
   font: 16px system-ui, sans-serif; touch-action: auto; user-select: text; -webkit-user-select: text;
 }
+#trainerQueryLabel, #trainerClear {
+  display: grid; place-items: center; padding: 0; cursor: pointer; touch-action: manipulation;
+  background: #174b75; color: #fff; font-weight: bold;
+}
+#trainerQueryLabel[hidden], #trainerClear[hidden] { display: none; }
 #trainerQuery::placeholder { color: #d6dfeb; }
 #trainerQuery:focus, #trainerLevel:focus { outline: 2px solid #e0d030; }
 #sndPanel { position: relative; width: min(540px, calc(100vw - 2 * var(--modal-gap))); max-height: calc(var(--vh, 100vh) - 2 * var(--modal-gap)); display: flex; flex-direction: column; gap: 14px;
@@ -419,7 +424,9 @@ body.compact #cover button { height: min(calc(var(--vw) * .078), calc((var(--vh)
   <div id="fame"><span id="fameTop" class="fameLabel"><span>幻想</span><b id="fameTopN">-</b></span><div id="fameBox"><canvas id="fameCv" width="200" height="8"></canvas></div><span id="fameBot" class="fameLabel"><b id="fameBotN">-</b><span>史实</span></span></div>
 <div id="safeProbe" style="position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"></div>
   <div id="stage"><canvas id="screen" width="640" height="480"></canvas>
-    <input hidden id="trainerQuery" type="text" placeholder="名称或编号" aria-label="名称或编号" autocomplete="off" maxlength="48">
+    <label hidden id="trainerQueryLabel" for="trainerQuery">搜索</label>
+    <input hidden id="trainerQuery" type="text" placeholder="名称或编号" aria-label="搜索名称或编号" autocomplete="off" maxlength="48">
+    <button hidden type="button" id="trainerClear" aria-label="清空搜索">×</button>
     <input hidden id="trainerLevel" type="text" inputmode="numeric" aria-label="本次添加等级" autocomplete="off">
     <section id="cover" aria-label="三国志曹操传" hidden>
       <canvas id="coverArt" width="640" height="400" aria-hidden="true"></canvas>

@@ -274,7 +274,7 @@ impl<A: Assets> Engine<A> {
         }
         ui.sel = ui.sel.min(self.roster.len() - 1);
         let inp = self.input.clone();
-        if inp.cancel || inp.pressed & key::CANCEL != 0 {
+        if inp.pressed & key::CANCEL != 0 || (inp.cancel && inp.mouse.is_none()) {
             self.sounds.push(Sound::Effect("SE01.WAV".into()));
             return;
         }

@@ -218,6 +218,13 @@
   function readOut(ptr) { const n = w.out_len(); return n ? dec.decode(mem().slice(ptr, ptr + n)) : ""; }
 
   const trainerQuery = document.getElementById("trainerQuery");
+  const trainerQueryLabel = document.getElementById("trainerQueryLabel");
+  const trainerClear = document.getElementById("trainerClear");
+  trainerClear.addEventListener("click", () => {
+    trainerQuery.value = "";
+    trainerQuery.focus({ preventScroll: true });
+    trainerQuery.dispatchEvent(new Event("input"));
+  });
   const trainerLevel = document.getElementById("trainerLevel");
   let trainerField = null, trainerPage = -1, composing = false;
   function syncTrainerField() {
@@ -238,14 +245,26 @@
         }
       }
     }
+    trainerQueryLabel.hidden = field !== trainerQuery;
+    trainerClear.hidden = field !== trainerQuery || !field.value;
     if (!field) return;
     const scale = parseFloat(canvas.style.width) / frameW;
-    const [x, y, width] = field === trainerQuery ? [466, page < 2 ? 72 : 42, 122] : [320, 210, 156];
-    field.style.left = x * scale + "px";
-    field.style.top = (y - band) * scale + "px";
-    field.style.width = width * scale + "px";
-    field.style.height = 28 * scale + "px";
-    field.style.fontSize = 16 * scale + "px";
+    function positionField(element, x, y, width) {
+      element.style.left = x * scale + "px";
+      element.style.top = (y - band) * scale + "px";
+      element.style.width = width * scale + "px";
+      element.style.height = 28 * scale + "px";
+      element.style.fontSize = 16 * scale + "px";
+    }
+    if (field === trainerQuery) {
+      const y = page < 2 ? 72 : 42;
+      positionField(trainerQueryLabel, 464, y, 42);
+      positionField(trainerQuery, 506, y, 82);
+      if (field.value) positionField(trainerClear, 560, y, 28);
+      field.style.paddingRight = (field.value ? 30 : 4) * scale + "px";
+    } else {
+      positionField(field, 320, 210, 156);
+    }
   }
   for (const field of [trainerQuery, trainerLevel]) {
     const update = () => {
@@ -517,7 +536,7 @@
   };
 
 // ---------- 输入 ----------
-  let held = 0, mouse = null, click = 0, pulse = 0, pulseTicks = 0, keyPulse = 0, keyPulseTicks = 0, started = true;
+  let held = 0, mouse = null, pulse = 0, pulseTicks = 0, keyPulse = 0, keyPulseTicks = 0, started = true;
   let coverFocus = 0;
   let keyCapture = null; // 改键捕获态：{ actionId, row }；优先级最高
   const repeatState = new Map();
@@ -544,7 +563,7 @@
     repeatState.set(a.id, st);
   }
   function setKeyboardMode() {
-    if (!ptrDown) { mouse = null; hover = 0; clearMouseAfterTick = false; }
+    if (!ptrDown) { mouse = null; hover = 0; }
   }
   function coverButtons() { return [...cover.querySelectorAll("button")].filter((b) => !b.disabled); }
   function focusCover(i) {
@@ -661,32 +680,45 @@
 // 按住期间视为拖动（指针专用位，不产生 DECIDE 按下；确认在抬起时发出）
   let ptrDown = 0;
 // 查看信息（原版右键）：右键或长按（0.45 秒，几乎未移动时）
-  let alt = 0, hover = 0, longT = null, longAt = null;
-  let tapPending = false, cancelPending = false, clearMouseAfterTick = false;
-  let pointerActive = false, pointerMoved = false, pointerLong = false, downCX = 0, downCY = 0;
-  const stopLong = () => { if (longT) { clearTimeout(longT); longT = null; } };
+  let hover = 0, longT = null;
+  let pointerMoved = false, pointerLong = false;
+  let pointerId, origin, downPending = false;
+  // 每个边沿保留自己的坐标。短按直接发送轻触，连续点击不会覆盖前一次抬手。
+  const pointerQueue = [];
+  const stopLong = () => { clearTimeout(longT); longT = null; };
+  function queuePointer(flags, position = mouse, drag = 0, rightCancel = 0) {
+    pointerQueue.push({ flags, position, hover, drag, rightCancel });
+  }
   function releaseInputs() {
-    held = 0; click = 0; ptrDown = 0; pulse = 0; pulseTicks = 0; keyPulse = 0; keyPulseTicks = 0;
-    tapPending = false; cancelPending = cancelPending || pointerActive; alt = 0; pointerActive = false; stopLong();
+    held = 0; ptrDown = 0; pulse = 0; pulseTicks = 0; keyPulse = 0; keyPulseTicks = 0;
+    const cancel = pointerId !== undefined || pointerQueue.length > 0;
+    pointerQueue.length = 0;
+    if (cancel) queuePointer(8, mouse || origin);
+    downPending = false; pointerId = undefined; stopLong();
+    wheelSteps = 0; wheelAcc = panX = panY = panRawY = 0;
     stopAllRepeats();
     try { setSkip(false); } catch (_) {}
   }
-  canvas.addEventListener("pointermove", (e) => {
-    if (!e.isPrimary) return;
+  function trackPointer(e) {
     mouse = toGame(e);
-    // 拖动地图时不等 30Hz 逻辑 tick，直接按指针事件即时更新相机，滑动手感更跟手
-    try { if (pointerActive && ptrDown && w.drag_update) w.drag_update(mouse[0], mouse[1]); } catch (_) {}
+    if (pointerId === undefined || pointerLong) return;
+    const dx = mouse[0] - origin[0], dy = mouse[1] - origin[1];
+    // 战场以实际平移为准，控件允许少量手指抖动。
+    const distance = Math.abs(dx) + Math.abs(dy);
+    const panned = distance > 12 && !pointerQueue.length && w.drag_update?.(...mouse);
+    if (panned || distance > 18) {
+      pointerMoved = true;
+      stopLong();
+    }
+  }
+  canvas.addEventListener("pointermove", (e) => {
+    if (!e.isPrimary || (pointerId !== undefined && e.pointerId !== pointerId)) return;
+    trackPointer(e);
     if (e.pointerType === "mouse") hover = 1;
-    if (pointerActive) {
-      if (Math.hypot(e.clientX - downCX, e.clientY - downCY) > 8) {
-        pointerMoved = true;
-        if (!pointerLong) stopLong();
-      }
-    } else if (longT && longAt && Math.abs(mouse[0] - longAt[0]) + Math.abs(mouse[1] - longAt[1]) > 12) stopLong();
   });
   const onPointerLeave = (e) => {
     if (e.pointerType !== "mouse" || ptrDown) return;
-    hover = 0; mouse = null; clearMouseAfterTick = false; stopLong();
+    hover = 0; mouse = null; stopLong();
   };
   canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("pointerout", onPointerLeave);
@@ -707,63 +739,63 @@
   addEventListener("click", tryAutoFull, { capture: true });
   canvas.addEventListener("pointerdown", (e) => {
     if (!e.isPrimary) return;
-    if (w.trainer_state?.() && (tapPending || trainerBackupBusy)) return;
+    if (pointerId !== undefined || trainerBackupBusy) return;
     if (trainerField === document.activeElement) canvas.focus({ preventScroll: true });
     e.preventDefault(); unlockAudio(); started = true;
     mouse = toGame(e);
-    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     hover = e.pointerType === "mouse" ? 1 : 0;
-    stopLong();
     if (e.button === 2) {
-      pulse = KEY.CANCEL; pulseTicks = 3; alt = 1;
-      pointerActive = false;
-    } else if (e.button === 0 || e.pointerType !== "mouse") {
-      // 仅主指针的左键或触摸可开始拖动。
-      cancelPending = false;
-      if (w.drag_begin) w.drag_begin(mouse[0], mouse[1]);
-      pointerActive = true; pointerMoved = false; pointerLong = false;
-      downCX = e.clientX; downCY = e.clientY;
-      ptrDown = KEY.DRAG; click = 1;
-      longAt = mouse;
-      if (!w.trainer_state?.()) longT = setTimeout(() => { longT = null; if (ptrDown && pointerActive) { alt = 1; pointerLong = true; } }, 450);
+      queuePointer(2, mouse, 0, KEY.CANCEL);
+      return;
     }
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    pointerId = e.pointerId;
+    try { canvas.setPointerCapture(pointerId); } catch (_) {}
+    origin = mouse;
+    pointerMoved = false; pointerLong = false;
+    downPending = true; ptrDown = KEY.DRAG;
+    wheelSteps = 0;
+    if (!pointerQueue.length) w.drag_begin?.(...origin);
+    if (!w.trainer_state?.()) longT = setTimeout(() => {
+      if (pointerId === undefined || pointerMoved) return;
+      pointerLong = true;
+      downPending = false;
+      ptrDown = 0;
+      queuePointer(2, origin);
+    }, 450);
   });
-  const ptrUp = (e) => {
-    if (!e.isPrimary) return;
-    mouse = toGame(e);
-    if (pointerActive && pointerMoved && e.pointerType !== "mouse" && w.trainer_state?.() === 2 && trainerField === trainerQuery) {
-      const dy = e.clientY - downCY;
-      const dx = e.clientX - downCX;
-      const distance = document.body.classList.contains("rotcw") ? -dx : document.body.classList.contains("rotccw") ? dx : dy;
-      if (Math.abs(distance) > 24) {
-        const scale = parseFloat(canvas.style.height) / frameH;
-        wheelSteps = Math.max(-10, Math.min(10, -Math.round(distance / (27 * scale))));
+  function finishPointer(e, cancelled) {
+    if (e.pointerId !== pointerId) return;
+    stopLong();
+    const outside = cancelled || document.elementFromPoint(e.clientX, e.clientY) !== canvas;
+    if (!outside) trackPointer(e);
+    if (!pointerLong) {
+      if (outside) {
+        queuePointer(8);
+      } else {
+        if (pointerMoved) {
+          if (downPending) queuePointer(1, origin, KEY.DRAG);
+          // 快速滑动可能完全落在两帧之间，列表仍需处理最后一个拖动位置。
+          queuePointer(0, mouse, KEY.DRAG);
+        }
+        if (pointerMoved && w.trainer_state?.() === 2 && trainerField === trainerQuery) {
+          const distance = mouse[1] - origin[1];
+          if (Math.abs(distance) >= 24) {
+            wheelSteps = Math.max(-10, Math.min(10, -Math.round(distance / 27)));
+          }
+        }
+        // 拖动释放保留落点供装备拖放使用，只有轻触才发确认。
+        queuePointer(pointerMoved ? 0 : 4);
       }
     }
-    if (document.elementFromPoint(e.clientX, e.clientY) !== canvas) {
-      click = 0;
-      if (pointerActive) cancelPending = true;
-      hover = 0;
-      clearMouseAfterTick = true;
+    pointerId = undefined; downPending = false; ptrDown = 0;
+    if (outside || e.pointerType !== "mouse") {
+      hover = 0; mouse = null;
     }
-    if (pointerActive) {
-      if (!pointerMoved && !pointerLong && !cancelPending) tapPending = true;
-      pointerActive = false;
-    }
-    ptrDown = 0;
-    stopLong();
-    if (e.pointerType !== "mouse") hover = 0;
-  };
-  canvas.addEventListener("pointerup", ptrUp);
-  canvas.addEventListener("pointercancel", (e) => {
-    if (!e.isPrimary) return;
-    if (pointerActive) cancelPending = true;
-    click = 0;
-    pointerActive = false;
-    ptrDown = 0;
-    stopLong();
-    hover = 0;
-  });
+  }
+  canvas.addEventListener("pointerup", e => finishPointer(e, false));
+  canvas.addEventListener("pointercancel", e => finishPointer(e, true));
+  canvas.addEventListener("lostpointercapture", e => finishPointer(e, true));
 // 整页禁用浏览器/WebView 原生右键菜单：苹果桌面端 WKWebView 右键按钮等非画布区域会弹出 Reload，误点会刷新页面丢掉当前进度；游戏内右键（取消·查看信息·结束回合）仍由画布指针事件处理
   addEventListener("contextmenu", (e) => e.preventDefault());
 // 原生游戏手感：禁止选中文字、拖拽元素/文件、中键自动滚动、Ctrl/捏合缩放页面、iOS 长按菜单
@@ -1859,7 +1891,7 @@
     if (loopFx) { loopFx.stop(); loopFx = null; }
     loopWant = null;
     releaseInputs();
-    mouse = null; hover = 0; clearMouseAfterTick = false;
+    mouse = null; hover = 0;
     fameShown = -1; fameStep = 0; gcol = null; fameDrawn = -2;
     last = performance.now(); acc = 0;
     if (typeof w.reset_engine === "function") w.reset_engine();
@@ -2817,7 +2849,12 @@
     const pulseBits = (pulseTicks > 0 ? pulse : 0) | (keyPulseTicks > 0 ? keyPulse : 0);
     if (pulseTicks > 0) pulseTicks--;
     if (keyPulseTicks > 0 && --keyPulseTicks === 0) keyPulse = 0;
-    const m = mouse || [0, 0];
+    const edge = pointerQueue.shift();
+    const position = edge ? edge.position : downPending ? origin : mouse;
+    const m = position || [0, 0];
+    const flags = edge ? edge.flags : downPending ? 1 : 0;
+    const drag = edge ? edge.drag : ptrDown;
+    if (!edge && downPending) downPending = false;
     const now = performance.now();
     let auto = 0;
     const waitingText = w.waiting_text();
@@ -2857,7 +2894,7 @@
       panRawY = 0;
     }
     let wheelBit = 0;
-    if (wheelSteps !== 0) {
+    if (wheelSteps !== 0 && !edge && !ptrDown) {
       if (!wheelGap) {
         const paging = w.trainer_state?.() === 2 && w.trainer_page() >= 2;
         wheelBit = wheelSteps > 0 ? (paging ? KEY.PAGEDOWN : KEY.DOWN) : (paging ? KEY.PAGEUP : KEY.UP);
@@ -2865,11 +2902,11 @@
         wheelGap = true;
       } else wheelGap = false;
     } else wheelGap = false;
-    const pointerFlags = (tapPending ? 4 : 0) | (cancelPending ? 8 : 0);
-    w.tick(held | pulseBits | ptrDown | auto | wheelBit, m[0], m[1], mouse ? (hover ? 2 : 1) : 0, click | (alt ? 2 : 0) | pointerFlags);
-    click = 0; alt = 0; tapPending = false; cancelPending = false;
+    // 右键取消与查看信息共用一次事件，长按只查看信息。
+    const rightCancel = edge?.rightCancel || 0;
+    w.tick(held | pulseBits | drag | auto | wheelBit | rightCancel, m[0], m[1],
+      position ? ((edge ? edge.hover : hover) ? 2 : 1) : 0, flags);
     syncTrainerField();
-    if (clearMouseAfterTick) { mouse = null; hover = 0; clearMouseAfterTick = false; }
     updateFame(w.fame());
     const req = readOut(w.take_requests());
     if (req) req.split("\n").forEach(fetchFile);

@@ -480,6 +480,14 @@ impl<A: Assets> Engine<A> {
         ui.top = ui.top.min(n.saturating_sub(ROWS));
     }
 
+    fn activate_equip_hit(&mut self, ui: &mut EquipUi, p: usize, hit: Sel) {
+        match hit {
+            Sel::Row(k) if ui.shop.is_some() => self.shop_pick(ui, p, k),
+            Sel::Row(k) => Self::after_equip(ui, self.equip_slot_of(k), self.equip_from_store(p, k)),
+            Sel::Slot(s) => self.slot_tap(ui, p, s),
+        }
+    }
+
     /// 装备画面输入。关闭则 equip_ui = None
     pub fn update_equip(&mut self) {
         let Some(mut ui) = self.equip_ui.take() else { return };
@@ -499,7 +507,7 @@ impl<A: Assets> Engine<A> {
             }
         }
         let inp = self.input.clone();
-        if inp.cancel {
+        if inp.cancel || inp.alt {
             ui.scroll = None;
             ui.pending = None;
             ui.drag = None;
@@ -509,7 +517,7 @@ impl<A: Assets> Engine<A> {
         let released = inp.held & (key::DECIDE | key::DRAG) == 0;
         // 商人的话：点击则关闭
         if ui.shop.as_ref().is_some_and(|s| s.notice.is_some()) {
-            if inp.tap || inp.pressed & (key::DECIDE | key::CANCEL) != 0 {
+            if inp.tap || inp.alt || inp.pressed & (key::DECIDE | key::CANCEL) != 0 {
                 if let Some(sh) = ui.shop.as_mut() {
                     sh.notice = None;
                 }
@@ -626,7 +634,7 @@ impl<A: Assets> Engine<A> {
             }
         }
         // 查看信息（右键·长按，或选中后按[物品信息]按钮）
-        let info_btn = inp.tap && inp.mouse.is_some_and(|m| inside(m, INFO_BTN));
+        let info_btn = inp.tap && ui.scroll.is_none() && ui.pending.is_none() && inp.mouse.is_some_and(|m| inside(m, INFO_BTN));
         if inp.alt || info_btn {
             if let Some(m) = inp.mouse {
                 let o = self.officer(p);
@@ -653,7 +661,7 @@ impl<A: Assets> Engine<A> {
             return;
         }
         // 顶栏武将下拉：触屏/鼠标抬起后打开（按下时打开会被同一次抬手立即关掉）
-        if inp.tap && inp.mouse.is_some_and(|m| inside(m, COMBO)) {
+        if inp.tap && ui.scroll.is_none() && ui.pending.is_none() && inp.mouse.is_some_and(|m| inside(m, COMBO)) {
             let mut l = ListBox::new("武将", 260);
             for &q in &ui.pids {
                 let o = self.officer(q);
@@ -681,21 +689,27 @@ impl<A: Assets> Engine<A> {
             }
         }
         let mut close = false;
-        if inp.click {
+        if inp.click || (inp.tap && ui.scroll.is_none() && ui.pending.is_none() && ui.drag.is_none()) {
             if let Some(m) = inp.mouse {
                 if let Some(h) = Self::equip_hit(&ui, m, n).filter(|h| !(matches!(h, Sel::Slot(_)) && ui.shop.as_ref().is_some_and(|s| s.sell))) {
                     // 空装备栏按一次（松手时）即显示可装入的物品列表
                     let empty_slot = matches!(h, Sel::Slot(s) if ui.shop.is_none() && Self::slot_item(&self.officer(p), s).is_none());
-                    if ui.sel == Some(h) || inp.hover || empty_slot {
-                        ui.pending = Some(h);
-                    }
+                    let activate = ui.sel == Some(h) || inp.hover || empty_slot;
                     ui.sel = Some(h);
-                    if let (Sel::Row(k), None) = (h, &ui.shop) {
-                        ui.drag = Some(k);
+                    if inp.tap {
+                        if activate { self.activate_equip_hit(&mut ui, p, h); }
+                    } else {
+                        ui.pending = activate.then_some(h);
+                        if let (Sel::Row(k), None) = (h, &ui.shop) {
+                            ui.drag = Some(k);
+                        }
+                        if matches!(h, Sel::Row(_)) {
+                            ui.scroll = Some((m.0, m.1, ui.top, false));
+                        }
                     }
-                    if matches!(h, Sel::Row(_)) {
-                        ui.scroll = Some((m.0, m.1, ui.top, false));
-                    }
+                } else if !inp.tap {
+                    self.equip_ui = Some(ui);
+                    return;
                 } else if let Some(t) = TABS.iter().position(|&r| inside(m, r)).filter(|_| ui.shop.is_some()) {
                     // 武器商 / 道具商
                     let tools = t == 1;
@@ -708,8 +722,10 @@ impl<A: Assets> Engine<A> {
                         self.sounds.push(super::Sound::Effect("SE00.WAV".into()));
                     }
                 } else if inside(m, UP_BTN) {
+                    ui.sel = None;
                     ui.top = ui.top.saturating_sub(ROWS - 1);
                 } else if inside(m, DOWN_BTN) {
+                    ui.sel = None;
                     ui.top = (ui.top + ROWS - 1).min(n.saturating_sub(ROWS));
                 } else if inside(m, PREV_BTN) && ui.cur > 0 {
                     ui.cur -= 1;
@@ -750,16 +766,13 @@ impl<A: Assets> Engine<A> {
                 }
                 done = true;
             }
-            if !done && over.is_some() && over == ui.pending {
-                match over {
-                    Some(Sel::Row(k)) if ui.shop.is_some() => self.shop_pick(&mut ui, p, k),
-                    Some(Sel::Row(k)) => Self::after_equip(&mut ui, self.equip_slot_of(k), self.equip_from_store(p, k)),
-                    Some(Sel::Slot(s)) => self.slot_tap(&mut ui, p, s),
-                    None => {}
-                }
+            if !done && inp.tap && over == ui.pending {
+                if let Some(hit) = over { self.activate_equip_hit(&mut ui, p, hit); }
             }
             ui.pending = None;
             ui.drag = None;
+        } else if released && ui.scroll.is_some() {
+            ui.scroll = None;
         } else if !inp.click && !inp.tap {
             // 键盘：Tab 切换 仓库列表 / 装备栏 / 页签区；E 看信息
             let pr = inp.pressed;
@@ -1340,6 +1353,48 @@ mod tests {
         e.set_pointer_events(true, false);
         e.set_pointer_kind(false, true);
         e.update_equip();
+    }
+
+    #[test]
+    fn return_consumes_the_release_before_camp_buttons() {
+        for open in [Engine::open_shop, Engine::open_sell, Engine::open_equip] {
+            let mut e = test_engine();
+            e.open_camp(1);
+            open(&mut e);
+            let pos = (END_BTN.0 + 8, END_BTN.1 + 8);
+            e.set_input(key::DRAG, Some(pos), true);
+            e.update_equip();
+            assert!(e.equip_ui.is_some(), "按下返回时窗口必须保留到抬手");
+            e.set_input(0, Some(pos), false);
+            e.set_pointer_events(true, false);
+            e.update_equip();
+            assert!(e.equip_ui.is_none());
+            e.set_input(0, Some(pos), false);
+            e.update_camp();
+            assert!(matches!(e.camp.as_ref().unwrap().view, super::super::camp::CampView::Field));
+            assert!(e.equip_ui.is_none());
+        }
+    }
+
+    #[test]
+    fn long_press_on_equipment_does_not_activate_pending_row() {
+        let mut e = test_engine();
+        e.inventory.push((0, 1));
+        e.open_equip();
+        let pos = (LIST.0 + 40, ROW_Y + ROW_H / 2);
+        e.set_input(key::DRAG, Some(pos), true);
+        e.set_pointer_kind(false, true);
+        e.update_equip();
+        e.set_input(0, Some(pos), false);
+        e.set_pointer_kind(true, false);
+        e.update_equip();
+        let ui = e.equip_ui.as_ref().unwrap();
+        assert!(ui.info.is_some() && ui.pending.is_none() && ui.drag.is_none());
+        e.set_input(0, Some(pos), false);
+        e.set_pointer_events(true, false);
+        e.update_equip();
+        assert!(e.equip_ui.as_ref().unwrap().info.is_none());
+        assert_eq!(e.inventory, vec![(0, 1)]);
     }
 
     #[test]

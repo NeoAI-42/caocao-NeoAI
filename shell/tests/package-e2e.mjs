@@ -1013,6 +1013,23 @@ async function main() {
     await background('装备', [[18,110,125,110], [190,280,135,110], [380,260,205,110]], 'screen', 3);
     await clickCanvas(595 / 640, 457 / 480);
     need(await waitFor(inCamp, 3000), '装备关闭失败');
+    const touch = await page.context().newCDPSession(page);
+    const touchAt = async (x, y, hold = false) => {
+      const box = await page.locator('#screen').boundingBox();
+      const point = { x: box.x + box.width * x / 640, y: box.y + box.height * y / 480 };
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      if (hold) await sleep(100);
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    for (const x of [565, 615]) {
+      await touchAt(x, 415);
+      for (let i = 0; i < 3 && !await waitFor(panel, 500); i++) await page.keyboard.press('Enter');
+      need(await waitFor(panel), '商店未打开');
+      await touchAt(595, 457, true);
+      need(await waitFor(inCamp, 3000), '商店返回失败');
+      await sleep(150);
+      need(await inCamp(), '商店返回后再次打开');
+    }
     await domClick('#menu');
     need(await waitFor(panel), '本阵菜单未显示');
     await clickCanvas(300 / 640, 334 / 480);
@@ -1028,6 +1045,12 @@ async function main() {
     const equipTab2 = await sig();
     need(diff(infoStart, equipTab1) > 1, '武将信息首次点击装备标签未切换');
     need(diff(equipTab1, equipTab2) < 1, '武将信息装备标签第二次点击仍在变化（第一次点击可能只关闭了说明）');
+    for (const [x, y] of [[545, 87], [350, 55], [500, 55], [334, 87], [438, 87]]) {
+      const before = await sig();
+      await touchAt(x, y);
+      need(await waitFor(async () => diff(before, await sig()) > 0.5), '情报页签单击未切换');
+    }
+    await touch.detach();
     await clickCanvas(334 / 640, 87 / 480);
     await sleep(200);
     await shot('09-info');
@@ -1089,6 +1112,24 @@ async function main() {
       need(await waitFor(() => query.evaluate(el => el === document.activeElement)), '搜索框未获得焦点');
     };
     need(await query.isVisible() && !await page.locator('#trainerSearch').count(), '搜索框未嵌入画布');
+    const label = page.locator('#trainerQueryLabel');
+    need(await label.isVisible() && await label.innerText() === '搜索', '搜索入口文字不可见');
+    await label.click();
+    need(await query.evaluate(el => el === document.activeElement), '点击搜索未聚焦');
+    await query.fill('12');
+    await domClick('#trainerClear');
+    need(await query.inputValue() === '', '清空搜索失败');
+    await page.keyboard.press('Escape');
+    const clearHover = async () => { await page.mouse.move(2, 2); await sleep(100); };
+    await clearHover();
+    const firstPage = await sig();
+    await tap(192, 370);
+    await clearHover();
+    const secondPage = await sig();
+    need(await query.isVisible() && diff(firstPage, secondPage) > 0.5, '下一页未翻页或误触行操作');
+    await tap(82, 370);
+    await clearHover();
+    need(diff(firstPage, await sig()) < 1, '上一页未恢复');
     await search();
     await query.fill('曹操');
     await sleep(150);

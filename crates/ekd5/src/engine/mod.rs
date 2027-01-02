@@ -1116,7 +1116,12 @@ impl<A: Assets> Engine<A> {
                 if self.camp.is_some() && self.update_camp() {
                     return;
                 }
+                // 关闭战斗台词或选项的轻触不能在同一帧继续选择部队。
+                let dialog_tap = self.input.tap && matches!(self.wait, Wait::Dialog | Wait::Choice | Wait::Key | Wait::TicksSkip(_) | Wait::Duel);
                 self.update_scene();
+                if dialog_tap {
+                    self.input.tap = false;
+                }
                 self.run_script();
                 self.update_battle();
                 // 战斗：长按部队显示武将信息（同阵营部队可前·后切换）
