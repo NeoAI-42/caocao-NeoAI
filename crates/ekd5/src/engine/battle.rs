@@ -7861,7 +7861,7 @@ mod tests {
 
     #[test]
     fn trainer_promotion_reads_modified_growth_in_both_modes() {
-        let mut b = test_battle().expect("需要原版 DATA.E5");
+        let Some(mut b) = test_battle() else { return };
         let u = spawn(&mut b, 0, Side::Player, 0, 15, 5, 5);
         let jobs = Rc::make_mut(&mut b.jobs);
         jobs[7] = 9;

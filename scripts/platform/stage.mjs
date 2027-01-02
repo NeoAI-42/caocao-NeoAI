@@ -16,6 +16,8 @@ const ALLOW = [
   "icons/icon-32.png", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
 ];
 const BANNED = /\.(e5|eex|wav|m4a|mp4|avi|mp3)$/i;
+// 攻略数据由 scripts/guide-data.py 从原版资料预生成，仓库与 CI 里通常不存在；缺省时游戏内显示“攻略数据未生成”。
+const OPTIONAL = new Set(["guide-data.js"]);
 
 function version() {
   if (process.env.EKD5_VERSION) return process.env.EKD5_VERSION;
@@ -43,6 +45,7 @@ for (const rel of ALLOW) {
   const src = path.join(web, rel);
   const st = lstat(src);
   if (!st) {
+    if (OPTIONAL.has(rel)) continue;
     if (rel === "ekd5_web.wasm") throw new Error("缺少 web/ekd5_web.wasm，请先执行 ./scripts/build-web.sh");
     throw new Error("缺少前端文件: " + rel);
   }
