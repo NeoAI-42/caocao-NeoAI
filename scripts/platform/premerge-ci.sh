@@ -21,22 +21,25 @@ if [ ! -d shell/node_modules ]; then
   npm ci --prefix shell
 fi
 
-echo "== [1/5] Rust 单元测试"
+echo "== [1/6] Rust 单元测试"
 cargo test --workspace --locked
 
-echo "== [2/5] 构建 CLI 与 Web WASM"
+echo "== [2/6] 构建 CLI 与 Web WASM"
 cargo build --release --locked -p ekd5-cli
 sh scripts/build-web.sh
 
-echo "== [3/5] 浏览器核心基准 E2E（首页按钮/开始游戏/设置/旧版存档/保存读取/高清头像与出击操作）"
+echo "== [3/6] 浏览器核心基准 E2E（首页按钮/开始游戏/设置/旧版存档/保存读取/高清头像、出击操作与金手指界面）"
 node shell/tests/package-e2e.mjs --mode web --root web --data data --label premerge
 
-echo "== [4/5] 引擎级本阵基准（购买/卖出/选人上场）"
+echo "== [4/6] 引擎级本阵基准（购买/卖出/选人上场）"
 CLI=./target/release/ekd5
 [ -x ./target/release/ekd5.exe ] && CLI=./target/release/ekd5.exe
 "$CLI" camp-baseline data shell/tests/fixtures/camp-save.json
 
-echo "== [5/5] 前两关自动通关（三条路线）"
+echo "== [5/6] 前两关自动通关（三条路线）"
 node scripts/platform/play-first-two.mjs --out /tmp/ekd5-premerge-first-two
+
+echo "== [6/6] 全组合基准（原版 / 功勋 / 金手指×原版 / 金手指×功勋；全分支通关、宝物道具、人物加入）"
+node scripts/platform/premerge-combos.mjs --out /tmp/ekd5-premerge-combos
 
 echo "== 核心功能基准全部通过"

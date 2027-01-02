@@ -431,6 +431,9 @@ pub extern "C" fn take_events() -> *const u8 {
         if let Some(sv) = app.engine.turn_save_out.take() {
             lines.push(format!("{{\"turn_save\":{}}}", jstr(&sv)));
         }
+        if let Some(sv) = app.engine.trainer_backup_out.take() {
+            lines.push(format!("{{\"trainer_backup\":{}}}", jstr(&sv)));
+        }
         if let Some(e) = &app.engine.error {
             lines.push(format!("{{\"error\":{}}}", jstr(e)));
         }

@@ -78,6 +78,10 @@ pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
 
 #[derive(Clone, Debug, Default)]
 pub struct TrainerUi {
+    /// 首次打开前的确认警告弹窗
+    pub confirm: bool,
+    /// 确认弹窗选择：0=确认打开，1=取消（默认取消）
+    pub confirm_sel: usize,
     pub page: usize,
     pub officer_sel: usize,
     pub officer_row: usize,
@@ -117,6 +121,16 @@ const ADJ_GAP: i32 = 6;
 const ACT_Y: i32 = 440;
 const ACT_H: i32 = 26;
 const MSG_Y: i32 = 388;
+const CONFIRM: (i32, i32, i32, i32) = (WIN.0 + 20, WIN.1 + 38, WIN.2 - 40, WIN.3 - 72);
+const CONFIRM_LINES: [&str; 7] = [
+    "打开金手指会严重影响游戏体验，请谨慎打开。",
+    "· 首次实际修改数据时，会自动备份打开前的当前存档；",
+    "  可在「读取存档」→「金手指备份」恢复。",
+    "· 实际修改后，自动标记为已修改并锁定开启，无法关闭。",
+    "· 修改后的存档使用新版格式，旧版本游戏无法读取（不兼容）。",
+    "· 仅打开窗口但未修改时，关闭窗口仍保持原版状态。",
+    "确认要打开金手指吗？",
+];
 
 fn inside((mx, my): (i32, i32), (rx, ry, rw, rh): (i32, i32, i32, i32)) -> bool {
     mx >= rx && mx < rx + rw && my >= ry && my < ry + rh
@@ -136,6 +150,14 @@ fn adj_rect(i: usize) -> (i32, i32, i32, i32) {
 
 fn act_rect(i: usize) -> (i32, i32, i32, i32) {
     (RX + i as i32 * 96, ACT_Y, 90, ACT_H)
+}
+
+fn confirm_rect(i: usize) -> (i32, i32, i32, i32) {
+    let w = 132;
+    let h = 28;
+    let y = CONFIRM.1 + CONFIRM.3 - 40;
+    let x1 = CONFIRM.0 + CONFIRM.2 - 14 - w;
+    if i == 0 { (x1 - 12 - w, y, w, h) } else { (x1, y, w, h) }
 }
 
 fn top_of(sel: usize, len: usize, rows: usize) -> usize {
@@ -171,9 +193,9 @@ fn terrain_cost_step(cur: u8, delta: i32) -> u8 {
 }
 
 impl<A: Assets> Engine<A> {
-    /// 金手指入口是否可用：已修改存档始终可用；未修改存档仅宿主偏好开启时可用
+    /// 金手指入口是否可用：已修改存档始终可用；未修改存档仅本次已打开或宿主偏好开启时可用
     pub fn trainer_available(&self) -> bool {
-        self.trainer_on || self.trainer_pref
+        self.trainer_on || self.trainer_open || self.trainer_pref
     }
 
     pub fn trainer_job_count(&self) -> usize {
@@ -200,24 +222,37 @@ impl<A: Assets> Engine<A> {
     fn trainer_mark(&mut self, msg: &str) -> bool {
         if !self.trainer_on {
             self.trainer_on = true;
+            if let Some(b) = self.trainer_pending_backup.take() {
+                self.trainer_backup_out = Some(b);
+            }
             self.log.push("金手指：已修改（自动开启）".into());
         }
         self.log.push(format!("金手指 {msg}"));
         true
     }
 
-    /// 打开金手指窗口（本阵菜单调用；未启用入口时不打开）
+    /// 打开金手指窗口（本阵菜单调用；未启用入口时不打开）。
+    /// 未修改存档首次打开时先显示确认警告；此时暂存一份修改前的完整中途存档，
+    /// 只有第一次实际修改发生时才交给宿主保存为“金手指备份”。
     pub fn open_trainer(&mut self) {
         if !self.trainer_available() {
             return;
         }
-        self.trainer_ui = Some(TrainerUi::default());
+        if !self.trainer_on && !self.trainer_open {
+            self.trainer_pending_backup = self.quick_save();
+            self.trainer_ui = Some(TrainerUi { confirm: true, confirm_sel: 1, ..Default::default() });
+        } else {
+            self.trainer_ui = Some(TrainerUi::default());
+        }
         self.sounds.push(Sound::Effect("SE00.WAV".into()));
     }
 
     /// 新游戏 / 周目继承时清除金手指状态并恢复原始数据表
     pub fn reset_trainer(&mut self) {
         self.trainer_ui = None;
+        self.trainer_open = false;
+        self.trainer_pending_backup = None;
+        self.trainer_backup_out = None;
         if self.trainer_on {
             self.trainer_on = false;
             self.jobs = Rc::new(Vec::new());
@@ -712,10 +747,61 @@ impl<A: Assets> Engine<A> {
     pub fn update_trainer(&mut self) {
         let Some(mut ui) = self.trainer_ui.take() else { return };
         if !self.trainer_available() {
+            self.trainer_pending_backup = None;
             return;
         }
         let inp = self.input.clone();
+        if ui.confirm {
+            if inp.cancel || inp.alt || inp.pressed & key::CANCEL != 0 {
+                self.trainer_pending_backup = None;
+                self.sounds.push(Sound::Effect("SE01.WAV".into()));
+                return;
+            }
+            let pr = inp.pressed;
+            let mut action: Option<bool> = None;
+            if inp.tap {
+                if let Some((mx, my)) = inp.mouse {
+                    if inside((mx, my), confirm_rect(0)) {
+                        action = Some(true);
+                    } else if inside((mx, my), confirm_rect(1)) {
+                        action = Some(false);
+                    }
+                }
+            } else {
+                if pr & key::LEFT != 0 {
+                    ui.confirm_sel = 0;
+                }
+                if pr & key::RIGHT != 0 {
+                    ui.confirm_sel = 1;
+                }
+                let decide = pr & key::DECIDE != 0 && !inp.click;
+                if decide {
+                    action = Some(ui.confirm_sel == 0);
+                }
+            }
+            match action {
+                Some(true) => {
+                    if self.trainer_pending_backup.is_none() {
+                        // update_trainer 已取出窗口，此时可正常生成修改前的完整中途存档
+                        self.trainer_pending_backup = self.quick_save();
+                    }
+                    self.trainer_open = true;
+                    ui.confirm = false;
+                    ui.confirm_sel = 1;
+                    self.trainer_ui = Some(ui);
+                    self.sounds.push(Sound::Effect("SE02.WAV".into()));
+                }
+                Some(false) => {
+                    self.trainer_pending_backup = None;
+                    self.sounds.push(Sound::Effect("SE01.WAV".into()));
+                }
+                None => self.trainer_ui = Some(ui),
+            }
+            return;
+        }
         if inp.cancel || inp.alt || inp.pressed & key::CANCEL != 0 {
+            self.trainer_open = false;
+            self.trainer_pending_backup = None;
             self.sounds.push(Sound::Effect("SE01.WAV".into()));
             return;
         }
@@ -725,6 +811,8 @@ impl<A: Assets> Engine<A> {
                 return;
             };
             if !inside((mx, my), WIN) || inside((mx, my), close_rect()) {
+                self.trainer_open = false;
+                self.trainer_pending_backup = None;
                 self.sounds.push(Sound::Effect("SE01.WAV".into()));
                 return;
             }
@@ -1042,6 +1130,7 @@ impl<A: Assets> Engine<A> {
                 .map(|c| nearest(&pal, c));
         let hc = nearest(&pal, [159, 163, 168]);
         let modified = self.trainer_on;
+        let opened = self.trainer_open;
         let items = self.items.clone();
         let jobs_snapshot = self.jobs.clone();
         let terrain_tab = self.terrain_tab.clone();
@@ -1101,7 +1190,13 @@ impl<A: Assets> Engine<A> {
         frame_box(scr, WIN.0, WIN.1, WIN.2, WIN.3);
         scr.fill(WIN.0 + 2, WIN.1 + 2, WIN.2 - 4, 20, navy);
         draw_text(scr, f, WIN.0 + 12, WIN.1 + 5, "金手指", white);
-        let status = if modified { "状态：已修改（开，锁定）" } else { "状态：未修改（关）" };
+        let status = if modified {
+            "状态：已修改（开，锁定）"
+        } else if opened {
+            "状态：已打开（未修改，返回关闭）"
+        } else {
+            "状态：未修改（关）"
+        };
         draw_text(scr, f, WIN.0 + WIN.2 - 14 - text_w(status), WIN.1 + 5, status, if modified { yellow } else { white });
         for (i, label) in PAGE_LABELS.iter().enumerate() {
             let x = TAB_X0 + i as i32 * TAB_W;
@@ -1114,6 +1209,33 @@ impl<A: Assets> Engine<A> {
             }
             let c = if i == ui.page { white } else { TEXT };
             draw_text(scr, f, x + (TAB_W - 4 - text_w(label)) / 2, TAB_Y + 4, label, c);
+        }
+        if ui.confirm {
+            frame_box(scr, CONFIRM.0, CONFIRM.1, CONFIRM.2, CONFIRM.3);
+            scr.fill(CONFIRM.0 + 2, CONFIRM.1 + 2, CONFIRM.2 - 4, 20, navy);
+            draw_text(scr, f, CONFIRM.0 + 12, CONFIRM.1 + 5, "警告：开启金手指", white);
+            for (i, line) in CONFIRM_LINES.iter().enumerate() {
+                draw_text(scr, f, CONFIRM.0 + 14, CONFIRM.1 + 36 + i as i32 * 24, line, TEXT);
+            }
+            draw_button(
+                scr,
+                f,
+                confirm_rect(0),
+                "确认打开",
+                true,
+                ui.confirm_sel == 0 || hover_m.is_some_and(|m| inside(m, confirm_rect(0))),
+                hc,
+            );
+            draw_button(
+                scr,
+                f,
+                confirm_rect(1),
+                "取消",
+                true,
+                ui.confirm_sel == 1 || hover_m.is_some_and(|m| inside(m, confirm_rect(1))),
+                hc,
+            );
+            return;
         }
         match ui.page {
             PAGE_OFFICER => {
@@ -1393,6 +1515,12 @@ mod tests {
         }
     }
 
+    fn click_trainer_confirm(e: &mut Engine<DirAssets>, ok: bool) {
+        let r = confirm_rect(if ok { 0 } else { 1 });
+        e.input = Input { tap: true, mouse: Some((r.0 + r.2 / 2, r.1 + r.3 / 2)), ..Default::default() };
+        e.update_trainer();
+    }
+
     #[test]
     fn trainer_is_off_by_default_and_entry_needs_pref_or_modification() {
         let Some(mut e) = data_engine() else { return };
@@ -1424,6 +1552,66 @@ mod tests {
     }
 
     #[test]
+    fn trainer_confirm_open_close_and_pre_modification_backup() {
+        let Some(mut e) = data_engine() else { return };
+        add_roster(&mut e, &[0]);
+        e.open_camp(1);
+        e.trainer_pref = true;
+        let base0 = e.officers[&0].base[0];
+
+        // 第一次打开先出确认；默认焦点在取消，直接确认键不会打开
+        e.open_trainer();
+        assert!(e.trainer_ui.as_ref().is_some_and(|ui| ui.confirm && ui.confirm_sel == 1));
+        assert!(!e.trainer_open && !e.trainer_on);
+        e.input = Input { pressed: key::DECIDE, ..Default::default() };
+        e.update_trainer();
+        assert!(e.trainer_ui.is_none(), "默认取消必须生效");
+        assert!(!e.trainer_open && !e.trainer_on && e.trainer_backup_out.is_none());
+
+        // 取消按钮同样不打开
+        e.open_trainer();
+        click_trainer_confirm(&mut e, false);
+        assert!(e.trainer_ui.is_none());
+        assert!(!e.trainer_open && e.trainer_backup_out.is_none());
+
+        // 确认打开但未修改：可关闭回关，且尚未产生备份事件
+        e.open_trainer();
+        assert!(e.trainer_pending_backup.is_some(), "打开时先暂存修改前存档");
+        click_trainer_confirm(&mut e, true);
+        assert!(e.trainer_open && !e.trainer_on);
+        assert!(e.trainer_backup_out.is_none(), "未修改不产生备份");
+        e.input = Input { cancel: true, ..Default::default() };
+        e.update_trainer();
+        assert!(e.trainer_ui.is_none());
+        assert!(!e.trainer_open && !e.trainer_on, "未修改可关闭回原版状态");
+        assert!(e.trainer_backup_out.is_none());
+        assert!(e.trainer_available(), "宿主偏好仍开启时保留未修改的入口（显示为关）");
+
+        // 再次确认并实际修改：自动锁定为开，并发出修改前存档备份
+        e.open_trainer();
+        click_trainer_confirm(&mut e, true);
+        assert!(e.trainer_set_officer_base(0, 0, base0 as i32 + 1));
+        assert!(e.trainer_on);
+        let backup = e.trainer_backup_out.take().expect("首次修改必须发出备份");
+        assert!(backup.starts_with('{') && !backup.contains("\"trainer\""), "备份应是修改前的原版中途存档");
+        // 关闭窗口后仍锁定；重新打开直接进入，不再要求确认
+        e.input = Input { cancel: true, ..Default::default() };
+        e.update_trainer();
+        assert!(e.trainer_ui.is_none() && e.trainer_on && !e.trainer_open);
+        assert!(e.trainer_available());
+        e.open_trainer();
+        assert!(e.trainer_ui.as_ref().is_some_and(|ui| !ui.confirm));
+        e.input = Input { cancel: true, ..Default::default() };
+        e.update_trainer();
+
+        // 备份本身是可读取的修改前存档，读到新引擎后回到原版
+        let mut r = data_engine().unwrap();
+        assert!(r.quick_restore(&backup), "备份应可作为中途存档读取");
+        assert!(!r.trainer_on && !r.trainer_open);
+        assert_eq!(r.officers[&0].base[0], base0);
+    }
+
+    #[test]
     fn trainer_table_validation_rejects_partial_rows_and_bad_hex() {
         let jobs = "00".repeat(53 * 27);
         let terrain = "00".repeat(27 * 60);
@@ -1452,14 +1640,17 @@ mod tests {
             e.set_pointer_events(true, false);
             e.update_camp();
             assert!(e.trainer_ui.is_some() && e.merit_ui.is_none());
+            assert!(e.trainer_ui.as_ref().unwrap().confirm, "首次打开先确认");
             assert!(!e.can_quick_save() && !e.can_open_menu());
+            click_trainer_confirm(&mut e, true);
+            assert!(e.trainer_open && !e.trainer_on);
             e.set_input(key::TAB, mouse, false);
             e.update_trainer();
             assert_eq!(e.trainer_ui.as_ref().unwrap().page, PAGE_ITEM);
             e.set_input(0, mouse, false);
             e.set_pointer_kind(true, true);
             e.update_trainer();
-            assert!(e.trainer_ui.is_none() && !e.trainer_on);
+            assert!(e.trainer_ui.is_none() && !e.trainer_on && !e.trainer_open);
             assert!(e.can_quick_save());
         }
     }
@@ -1992,6 +2183,9 @@ mod tests {
         e.open_camp(1);
         e.open_trainer();
         assert!(e.trainer_ui.is_some());
+        assert!(e.trainer_ui.as_ref().unwrap().confirm, "首次打开先确认");
+        click_trainer_confirm(&mut e, true);
+        assert!(e.trainer_open && !e.trainer_on);
         let base0 = e.officers[&0].base[0];
         let attack = e.officers[&0].value(&e.items, 0);
         e.input = Input { pressed: key::RIGHT, ..Default::default() };

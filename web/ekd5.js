@@ -1714,6 +1714,7 @@
     if (v === "auto") return { raw: ls.get("ekd5-save"), kind: "restore" };
     if (v === "branch") return { raw: ls.get("ekd5-branch"), kind: "restore" };
     if (v === "carry") return { raw: ls.get("ekd5-branch"), kind: "restore" };
+    if (v === "trainerBackup") return { raw: ls.get("ekd5-trainer-backup"), kind: "slot" };
     return { raw: ls.get("ekd5-slot-" + v), kind: "slot" };
   }
   async function loadFromDisk(v) {
@@ -1817,6 +1818,7 @@
     const auto = ls.get("ekd5-save");
     const branch = ls.get("ekd5-branch");
     const carry = ls.get("ekd5-carry");
+    const trainerBackup = ls.get("ekd5-trainer-backup");
     const addAuto = () => {
       if (!hasStageSave(auto)) return false;
       let label = auto.split(";")[1] + "阶段开始";
@@ -1840,6 +1842,14 @@
       });
       return true;
     };
+    const addTrainerBackup = () => {
+      if (!trainerBackup) return false;
+      const t = ls.get("ekd5-trainer-backup-time") || "";
+      addEntry("备份", "金手指开启前备份" + (t ? "（" + t + "）" : ""), async () => {
+        await loadFromDisk("trainerBackup");
+      }, "trainerBackup");
+      return true;
+    };
     // 读取与保存使用相同的 999 格分页显示（每页条数按可用高度自适应，空槽也显示）
     slotPageSel.textContent = `第 ${slotPage + 1}/${pages} 页`;
     slotPrev.disabled = pages <= 1;
@@ -1852,6 +1862,7 @@
         addAuto();
         addBranch();
         addCarry();
+        addTrainerBackup();
         if (serverLoaded) for (const m of serverSaves) addEntry("云端", serverEntryLabel(m), () => onServerSavePick(m.id), "cloud");
       }
       for (let i = start; i <= end; i++) addSlot(i, slotInfo(i));
@@ -2640,6 +2651,16 @@
       else if ("carry" in e) { if (!isTestMode) try { store.set("ekd5-carry", e.carry); } catch (_) {} }
       else if ("branch" in e) { if (!isTestMode) try { store.set("ekd5-branch", e.branch); } catch (_) {} }
       else if ("turn_save" in e) { if (typeof e.turn_save === "string" && e.turn_save) enqueueTurnAutoSave(e.turn_save); }
+      else if ("trainer_backup" in e) {
+        if (typeof e.trainer_backup === "string" && e.trainer_backup) {
+          try {
+            if (ls.set("ekd5-trainer-backup", e.trainer_backup)) {
+              ls.set("ekd5-trainer-backup-time", new Date().toLocaleString("zh-CN"));
+              if (!isTestMode) toast("已自动备份打开金手指前的存档");
+            }
+          } catch (_) {}
+        }
+      }
       else if ("save" in e) {
         if (!isTestMode) {
           if (e.save) {

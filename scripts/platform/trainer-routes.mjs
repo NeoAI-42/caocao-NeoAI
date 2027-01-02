@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// 金手指三路线集成测试：在自动通关中通过 EKD5_TRAINER_SCRIPT 钩子按脚本做金手指修改，
-// 校验 history-high / history-low / fantasy 仍能到达对应结局 0/1/2，并确认新增人物实际出击/战斗、
+// 金手指全分支集成测试：在自动通关中通过 EKD5_TRAINER_SCRIPT 钩子按脚本做金手指修改，
+// 校验三条主线及三个互斥变体仍能到达对应结局 0/1/2，并确认新增人物实际出击/战斗、
 // 宝物已装备生效、兵种成长与地形适性修改在战斗内生效。
 // 用法：node scripts/platform/trainer-routes.mjs [--bin target/release/ekd5] [--data data] [--out /tmp/ekd5-trainer-routes] [--mode original|merit|both]
 import fs from 'node:fs';
@@ -26,9 +26,12 @@ if (!fs.existsSync(path.join(data, 'DATA.E5'))) { console.error('[trainer-routes
 fs.mkdirSync(out, { recursive: true });
 
 const routes = [
-  { name: 'history-high', ending: 0 },
-  { name: 'history-low', ending: 1 },
-  { name: 'fantasy', ending: 2 },
+  { name: 'history-high', route: 'history-high', ending: 0 },
+  { name: 'history-low', route: 'history-low', ending: 1 },
+  { name: 'fantasy', route: 'fantasy', ending: 2 },
+  { name: 'branch-high', route: 'history-high', ending: 0, choices: '49:2,53:2' },
+  { name: 'fantasy-alt', route: 'fantasy', ending: 2, choices: '105:2' },
+  { name: 'deaths-high', route: 'history-high', ending: 0, sacrifice: '21:16,71:6' },
 ];
 let failed = 0;
 for (const mode of modes) {
@@ -39,13 +42,18 @@ for (const mode of modes) {
     const logPath = path.join(dir, 'run.log');
     const fd = fs.openSync(logPath, 'w');
     const env = { ...process.env, EKD5_TRAINER_SCRIPT: '1' };
+    delete env.EKD5_TRAINER;
+    delete env.EKD5_PLAY_CHOICES;
+    delete env.EKD5_PLAY_SACRIFICE;
+    if (route.choices) env.EKD5_PLAY_CHOICES = route.choices;
+    if (route.sacrifice) env.EKD5_PLAY_SACRIFICE = route.sacrifice;
     if (mode === 'merit') env.EKD5_MERIT = '1'; else delete env.EKD5_MERIT;
-    const res = spawnSync(bin, ['play', data, dir, route.name, maxTicks], { env, stdio: ['ignore', fd, fd] });
+    const res = spawnSync(bin, ['play', data, dir, route.route, maxTicks], { env, stdio: ['ignore', fd, fd] });
     fs.closeSync(fd);
     const errors = [];
     if (res.status !== 0) errors.push('CLI exit=' + res.status);
     let summary = null;
-    try { summary = JSON.parse(fs.readFileSync(path.join(dir, route.name + '.summary.json'), 'utf8')); } catch (e) { errors.push('缺少 summary: ' + e.message); }
+    try { summary = JSON.parse(fs.readFileSync(path.join(dir, route.route + '.summary.json'), 'utf8')); } catch (e) { errors.push('缺少 summary: ' + e.message); }
     if (summary) {
       if (!summary.success) errors.push('summary.success=false');
       if (summary.ending !== route.ending) errors.push(`ending=${summary.ending} 期望 ${route.ending}`);
@@ -79,4 +87,4 @@ for (const mode of modes) {
   }
 }
 if (failed) process.exit(1);
-console.log(`[trainer-routes] ALL PASS modes=${modes.join(',')} routes=3`);
+console.log(`[trainer-routes] ALL PASS modes=${modes.join(',')} branches=6`);

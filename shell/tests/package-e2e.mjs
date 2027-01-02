@@ -1005,25 +1005,46 @@ async function main() {
     return { checked: ['battle', 'bar', 'equip', 'info'] };
   });
   if (failed) throw new Error(failed);
-  if (mode === 'web') await step('T3f 金手指窗口：偏好入口、切页、渲染与关闭', async () => {
+  if (mode === 'web') await step('T3f 金手指：确认警告、取消/打开、切页、首次修改备份与恢复', async () => {
     const menuShown = () => ev(() => !document.getElementById('screen').classList.contains('story'));
+    const overlayOpen = () => ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none');
+    const overlayClosed = () => ev(() => getComputedStyle(document.getElementById('sndOverlay')).display === 'none');
+    await ev(() => { try { window.EKD5_HOST.store.del('ekd5-trainer-backup'); window.EKD5_HOST.store.del('ekd5-trainer-backup-time'); } catch (_) {} });
     await domClick('#bar #snd');
-    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none'), 2000), '设置面板没有打开');
+    need(await waitFor(overlayOpen, 2000), '设置面板没有打开');
     await ev(() => document.getElementById('sndTab-play').click());
     const prefOn = await ev(() => { const b = document.querySelector('[data-setting="trainerPref"] button[data-value="1"]'); if (!b) return false; b.click(); return true; });
     need(prefOn, '找不到金手指入口设置');
     need((await ev(() => window.EKD5_HOST.store.get('ekd5-trainer'))) === '1', '金手指入口偏好未保存');
     await domClick('#sndClose');
-    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display === 'none'), 2000), '设置面板未关闭');
-    await domClick('#menu');
-    need(await waitFor(menuShown, 3000), '本阵菜单未显示');
-    await sleep(300);
-    const menuSig = await sig();
-    // 菜单箱 x=210、y=120、行高 28：第 11 行（索引 10）金手指的中心约 (320, 446)
-    await clickCanvas(320 / 640, 446 / 480);
+    need(await waitFor(overlayClosed, 2000), '设置面板未关闭');
+
+    const openMenuAndClickTrainer = async () => {
+      await domClick('#menu');
+      need(await waitFor(menuShown, 3000), '本阵菜单未显示');
+      await sleep(300);
+      const sigBefore = await sig();
+      // 菜单箱 x=210、y=120、行高 28：第 11 行（索引 10）金手指的中心约 (320, 446)
+      await clickCanvas(320 / 640, 446 / 480);
+      await sleep(450);
+      return sigBefore;
+    };
+    const menuSig = await openMenuAndClickTrainer();
+    const confirmSig = await sig();
+    need(diff(menuSig, confirmSig) > 2.0, '打开金手指前未出现确认弹窗');
+    await shot('10-trainer-confirm');
+    // 取消：回到本阵，不打开金手指
+    await clickCanvas(500 / 640, 410 / 480);
+    await sleep(400);
+    need(await waitFor(async () => diff(campSig, await sig()) <= 3, 3000), '取消确认后未回到本阵');
+
+    // 重新打开并确认
+    await openMenuAndClickTrainer();
+    await clickCanvas(356 / 640, 410 / 480);
     await sleep(550);
     const trainerSig = await sig();
-    need(diff(menuSig, trainerSig) > 2.0, '金手指窗口未打开');
+    need(diff(confirmSig, trainerSig) > 2.0, '确认后金手指窗口未打开');
+    need(!(await ev(() => window.EKD5_HOST.store.get('ekd5-trainer-backup'))), '尚未修改时不应生成备份');
     await shot('10-trainer-officer');
     let prev = trainerSig;
     for (let i = 1; i <= 4; i++) {
@@ -1038,17 +1059,39 @@ async function main() {
     await sleep(220);
     const tabbed = await sig();
     need(diff(prev, tabbed) > 0.4, '金手指 Tab 切页未刷新');
+    prev = tabbed;
+    // 回到武将页，点一次 +1 做出首次实际修改，应自动生成“打开前备份”
+    await clickCanvas(438 / 640, 421 / 480);
+    await sleep(350);
+    need(await waitFor(async () => await ev(() => !!window.EKD5_HOST.store.get('ekd5-trainer-backup')), 3000), '首次修改未生成打开前备份');
+    const backupInfo = await ev(() => {
+      const b = window.EKD5_HOST.store.get('ekd5-trainer-backup');
+      try { const j = JSON.parse(b); return { ok: true, trainer: !!j.trainer, stage: j.stage }; } catch (_) { return { ok: false }; }
+    });
+    need(backupInfo.ok && !backupInfo.trainer, '备份不是修改前的原版存档: ' + JSON.stringify(backupInfo));
+    await shot('10-trainer-modified');
     await page.keyboard.press('Escape');
-    await sleep(300);
-    need(await waitFor(async () => diff(campSig, await sig()) <= 3, 3000), '金手指关闭后未回到本阵');
+    await sleep(350);
+    need(await waitFor(async () => diff(campSig, await sig()) <= 3, 3000), '修改后关闭金手指未回到本阵');
+
+    // 通过读取存档界面的“金手指开启前备份”恢复
+    await domClick('#load');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('slots')).display !== 'none'), 3000), '读档窗口未打开');
+    const picked = await ev(() => {
+      const b = [...document.querySelectorAll('#slotList button')].find((x) => (x.textContent || '').includes('金手指开启前备份'));
+      if (!b) return false;
+      b.click(); return true;
+    });
+    need(picked, '读档窗口缺少金手指开启前备份入口');
+    need(await waitFor(async () => diff(campSig, await sig()) <= 3, 10000), '读取金手指备份后未恢复本阵');
     await domClick('#bar #snd');
-    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none'), 2000), '设置面板没有再次打开');
+    need(await waitFor(overlayOpen, 2000), '设置面板没有再次打开');
     await ev(() => document.getElementById('sndTab-play').click());
     const prefOff = await ev(() => { const b = document.querySelector('[data-setting="trainerPref"] button[data-value="0"]'); if (!b) return false; b.click(); return true; });
     need(prefOff, '找不到金手指关闭按钮');
     await domClick('#sndClose');
-    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display === 'none'), 2000), '设置面板未关闭');
-    return { tabs: 5, opened: true };
+    need(await waitFor(overlayClosed, 2000), '设置面板未关闭');
+    return { tabs: 5, confirm: true, backup: true, restored: true };
   });
   if (failed) throw new Error(failed);
   if (mode === 'web') await step('T3e 素材设置：全量加载/覆盖/卸载与基础数据保护', async () => {

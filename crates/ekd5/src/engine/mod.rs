@@ -250,6 +250,12 @@ pub struct Engine<A: Assets> {
     pub trainer_on: bool,
     /// 金手指：宿主偏好（默认关；仅用于未修改存档开放本阵入口）
     pub trainer_pref: bool,
+    /// 金手指：本次会话已打开但尚未实际修改（不写入存档）
+    pub trainer_open: bool,
+    /// 金手指：打开时暂存的修改前存档，首次实际修改时交给宿主备份
+    pub(crate) trainer_pending_backup: Option<String>,
+    /// 金手指：首次修改时产生的“打开前备份”存档（Web 取走）
+    pub trainer_backup_out: Option<String>,
     /// 本阵“金手指”窗口
     pub trainer_ui: Option<trainer::TrainerUi>,
     /// 标题确认也可用于启动已恢复的阶段存档（CLI / 测试页）。
@@ -427,6 +433,9 @@ impl<A: Assets> Engine<A> {
             merit_default: false,
             trainer_on: false,
             trainer_pref: false,
+            trainer_open: false,
+            trainer_pending_backup: None,
+            trainer_backup_out: None,
             trainer_ui: None,
             restored_stage: false,
             common_out: None,
@@ -4197,6 +4206,9 @@ impl<A: Assets> Engine<A> {
         };
         let was_trainer = self.trainer_on;
         self.trainer_on = trainer_on;
+        self.trainer_open = false;
+        self.trainer_pending_backup = None;
+        self.trainer_backup_out = None;
         self.trainer_ui = None;
         if let Some((j, t)) = trainer_tables {
             self.jobs = Rc::new(j);

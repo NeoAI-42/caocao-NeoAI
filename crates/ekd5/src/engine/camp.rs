@@ -71,7 +71,7 @@ pub const CAMP_BTN_Y: i32 = 390;
 /// 本阵按钮文字（按图标编号 k：0 出击 1 卖出 2 购买 3 装备）
 const CAMP_LABELS: [&str; 4] = ["出兵", "卖出", "买进", "装备"];
 
-fn menu_box(merit_mode: bool, pool: u32, trainer_avail: bool, trainer_on: bool) -> ListBox {
+fn menu_box(merit_mode: bool, pool: u32, trainer_avail: bool, trainer_on: bool, trainer_open: bool) -> ListBox {
     let mut m = ListBox::new("本阵", 220);
     m.y = 120;
     for t in ["对话", "装备", "购买", "卖出", "查看道具", "宝物图鉴", "武将情报", "宝物解锁", "漏掉的宝物", "出击"] {
@@ -81,7 +81,7 @@ fn menu_box(merit_mode: bool, pool: u32, trainer_avail: bool, trainer_on: bool) 
         m.push("功勋分配", format!("{pool}"), true);
     }
     if trainer_avail {
-        m.push("金手指", if trainer_on { "开" } else { "关" }, true);
+        m.push("金手指", if trainer_on { "开" } else if trainer_open { "开（未修改）" } else { "关" }, true);
     }
     m
 }
@@ -227,7 +227,7 @@ impl<A: Assets> Engine<A> {
             camp.view = CampView::Field;
         }
         if std::mem::take(&mut self.camp_menu) {
-            camp.view = CampView::Menu(menu_box(self.merit_mode, self.merit_pool, self.trainer_available(), self.trainer_on));
+            camp.view = CampView::Menu(menu_box(self.merit_mode, self.merit_pool, self.trainer_available(), self.trainer_on, self.trainer_open));
         }
         // 物品信息窗口：点击任意处或取消则关闭
         if camp.info.is_some() {
@@ -266,7 +266,7 @@ impl<A: Assets> Engine<A> {
                         }
                     }
                 } else if inp.pressed & key::CANCEL != 0 || tapped {
-                    camp.view = CampView::Menu(menu_box(self.merit_mode, self.merit_pool, self.trainer_available(), self.trainer_on));
+                    camp.view = CampView::Menu(menu_box(self.merit_mode, self.merit_pool, self.trainer_available(), self.trainer_on, self.trainer_open));
                 }
                 if let Some(p) = talk {
                     if let Some(&(_, body)) = camp.talks.iter().find(|t| t.0 == p) {
@@ -627,20 +627,22 @@ mod tests {
 
     #[test]
     fn camp_menu_adds_merit_entry_only_in_merit_mode() {
-        let original = menu_box(false, 123, false, false);
+        let original = menu_box(false, 123, false, false, false);
         assert_eq!(original.rows.len(), 10);
         assert!(original.rows.iter().all(|r| r.0 != "功勋分配"));
         assert!(original.rows.iter().all(|r| r.0 != "金手指"));
-        let merit = menu_box(true, 456, false, false);
+        let merit = menu_box(true, 456, false, false, false);
         assert_eq!(merit.rows.len(), 11);
         assert_eq!(merit.rows[10].0, "功勋分配");
         assert_eq!(merit.rows[10].1, "456");
         assert_eq!(merit.rows[9].0, "出击", "原菜单项索引不应移动");
-        let trainer_off = menu_box(false, 0, true, false);
+        let trainer_off = menu_box(false, 0, true, false, false);
         assert_eq!(trainer_off.rows.len(), 11);
         assert_eq!(trainer_off.rows[10].0, "金手指");
         assert_eq!(trainer_off.rows[10].1, "关");
-        let both = menu_box(true, 456, true, true);
+        let trainer_opened = menu_box(false, 0, true, false, true);
+        assert_eq!(trainer_opened.rows[10].1, "开（未修改）");
+        let both = menu_box(true, 456, true, true, true);
         assert_eq!(both.rows.len(), 12);
         assert_eq!(both.rows[10].0, "功勋分配");
         assert_eq!(both.rows[11].0, "金手指");

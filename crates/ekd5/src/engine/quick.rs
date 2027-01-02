@@ -338,6 +338,9 @@ impl<A: Assets> Engine<A> {
         }
         let was_trainer = self.trainer_on;
         self.trainer_on = tables.is_some();
+        self.trainer_open = false;
+        self.trainer_pending_backup = None;
+        self.trainer_backup_out = None;
         self.trainer_ui = None;
         if let Some((jobs, terrain)) = tables {
             self.jobs = std::rc::Rc::new(jobs);
