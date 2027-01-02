@@ -255,6 +255,14 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: shell/package-lock.json
+      - name: Select Xcode 16.3
+        run: |
+          set -e
+          # Xcode 16.4 + iOS 18.5 模拟器自带 WKWebView 崩溃（libswiftWebKit.dylib 缺失），改用镜像里的 Xcode 16.3 + iOS 18.4 模拟器
+          test -d /Applications/Xcode_16.3.app
+          sudo xcode-select -s /Applications/Xcode_16.3.app/Contents/Developer
+          xcodebuild -version
+          xcrun simctl list runtimes
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --target aarch64-apple-ios --target aarch64-apple-ios-sim --target x86_64-apple-ios
@@ -338,8 +346,8 @@ jobs:
           echo '--- app bundle ---'
           du -sh "$APP"; ls -la "$APP" | head -20
           /usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities' "$APP/Info.plist" 2>/dev/null || true
-          # 优先用与默认 Xcode 16.4 SDK（iOS 18.5）同代的 x86_64 模拟器，避免选到不兼容的 iOS 26 runtime
-          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; items=[(k,x) for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x.get("name","")]; items.sort(key=lambda kx: (0 if "-18-" in kx[0] else 1, kx[0])); print(items[0][1]["udid"] if items else "")')"
+          # Xcode 16.3 对应 iOS 18.4 模拟器；优先选它，避免 iOS 26 runtime 与 Tauri 的兼容问题
+          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; items=[(k,x) for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x.get("name","")]; items.sort(key=lambda kx: (0 if "-18-4" in kx[0] else 1 if "-18-" in kx[0] else 2, kx[0])); print(items[0][1]["udid"] if items else "")')"
           echo "SIM=$UDID"
           [ -n "$UDID" ]
           xcrun simctl list devices | grep -A1 "$UDID" || true
@@ -347,11 +355,13 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
           rm -f /tmp/ios-smoke.json /tmp/ios-launch.log
+          CONT="$(xcrun simctl get_app_container "$UDID" com.ekd5.remake data 2>/dev/null || true)"
+          echo "CONT=$CONT"
           SIMCTL_CHILD_EKD5_SMOKE=1 xcrun simctl launch --console "$UDID" com.ekd5.remake > /tmp/ios-launch.log 2>&1 &
           LAUNCH_PID=$!
-          sleep 3
+          sleep 5
+          pgrep -fl '曹操传原版-高清重置' | head -3 || echo 'app process not running'
           for i in $(seq 1 45); do
-            CONT="$(xcrun simctl get_app_container "$UDID" com.ekd5.remake data 2>/dev/null || true)"
             if [ -n "$CONT" ]; then
               F="$(find "$CONT" -name smoke-result.json 2>/dev/null | head -1)"
               if [ -n "$F" ]; then cp "$F" /tmp/ios-smoke.json; break; fi
@@ -362,23 +372,19 @@ jobs:
             echo 'no smoke result'
             echo '--- app launch log ---'
             cat /tmp/ios-launch.log 2>/dev/null || true
-            echo '--- simulator launch console files ---'
-            find "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/tmp" -maxdepth 1 -name 'launch_console-*' -mmin -30 2>/dev/null | head -4 | while read -r F; do echo "== $F"; tail -120 "$F" || true; done
             echo '--- app container ---'
-            CONT="$(xcrun simctl get_app_container "$UDID" com.ekd5.remake data 2>/dev/null || true)"
             echo "CONT=$CONT"
             if [ -n "$CONT" ]; then find "$CONT" -maxdepth 4 -type f 2>/dev/null | head -40 || true; fi
+            echo '--- crash reports ---'
+            CR=$(find "$HOME/Library/Logs/DiagnosticReports" "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs" -maxdepth 3 -type f -mmin -30 2>/dev/null | grep -Ei 'ekd5|曹操|高清|remake' || true)
+            echo "CR=$CR"
+            for R in $CR; do echo "== $R"; head -80 "$R" || true; grep -iE 'library not loaded|dyld|termination|exception' "$R" | head -5 || true; done
             echo '--- simulator log ---'
             APID="$(sed -n 's/^com\.ekd5\.remake: \([0-9][0-9]*\)$/\1/p' /tmp/ios-launch.log | head -1)"
             echo "APID=$APID"
             if [ -n "$APID" ]; then
-              xcrun simctl spawn "$UDID" log show --last 20m --style compact --predicate "processIdentifier == $APID" 2>/dev/null | tail -100 || true
+              xcrun simctl spawn "$UDID" log show --last 5m --style compact --predicate "processIdentifier == $APID" 2>/dev/null | tail -60 || true
             fi
-            xcrun simctl spawn "$UDID" log show --last 20m --style compact --predicate 'eventMessage CONTAINS "EKD5_SMOKE" OR eventMessage CONTAINS "host_init"' 2>/dev/null | tail -60 || true
-            echo '--- crash reports ---'
-            CR=$(find "$HOME/Library/Logs/DiagnosticReports" "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs" -maxdepth 3 -type f -mmin -40 2>/dev/null | grep -Ei 'ekd5|曹操|高清|remake|crash' || true)
-            echo "CR=$CR"
-            for R in $CR; do echo "== $R"; head -80 "$R" || true; done
             kill $LAUNCH_PID 2>/dev/null || true
             exit 1
           fi
