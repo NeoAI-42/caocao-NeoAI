@@ -276,6 +276,12 @@ pub extern "C" fn set_merit_mode_pref(on: i32) {
     with(|app| app.engine.merit_default = on != 0)
 }
 
+/// 金手指入口偏好（默认关；仅用于在未修改存档中开放本阵入口，已修改存档始终自动可用）
+#[no_mangle]
+pub extern "C" fn set_trainer_pref(on: i32) {
+    with(|app| app.engine.trainer_pref = on != 0)
+}
+
 /// 中途保存：将 JSON 写入 out（无法保存则长度为 0）
 #[no_mangle]
 pub extern "C" fn quick_save() -> *const u8 {
@@ -313,6 +319,7 @@ pub extern "C" fn reset_engine() {
         next.movies = old.movies;
         next.terrain_pct_on = old.terrain_pct_on;
         next.merit_default = old.merit_default;
+        next.trainer_pref = old.trainer_pref;
         next.turn_autosave = old.turn_autosave;
         app.engine = next;
         app.out.clear();

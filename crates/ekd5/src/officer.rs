@@ -36,6 +36,9 @@ pub struct Officer {
     pub raw_hp: u16,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub raw_mp: u16,
+    /// 金手指加入的非主要武将也可获得经验（仅经金手指加入/修改的存档写入，未修改存档不出现）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trainer_exp: bool,
 }
 
 fn no_allocation(points: &[u8; 5]) -> bool {
@@ -44,6 +47,10 @@ fn no_allocation(points: &[u8; 5]) -> bool {
 
 fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// 物品能力种类（原作 FUN_00406bba）：0 攻击 1 防御 2 精神 3 爆发 4 士气 5 HP 6 MP 7 移动 8 其他
@@ -157,6 +164,7 @@ impl Officer {
             merit_spent: 0,
             raw_hp,
             raw_mp,
+            trainer_exp: false,
         }
     }
 
@@ -275,7 +283,7 @@ impl Officer {
 
     /// 增加经验值（原作 FUN_00408d42：每 100 升一级，仅主要武将(0..25)）。返回：提升的等级数
     pub fn gain_exp(&mut self, jobs: &[u8], e: u32) -> u8 {
-        if self.person >= 0x1A || self.level >= 50 {
+        if (self.person >= 0x1A && !self.trainer_exp) || self.level >= 50 {
             return 0;
         }
         let mut total = self.exp as u32 + e;
@@ -565,6 +573,7 @@ mod tests {
             stats: [200; 5], base: [45; 5], max_hp: 400, max_mp: 200,
             weapon: None, armor: None, acc: None, gear_exp: [0; 2], test_999: false,
             merit_alloc: [0; 5], merit_spent: 0, raw_hp: 100, raw_mp: 30,
+            trainer_exp: false,
         };
         assert_eq!(o.gain_exp_with_merit(&jobs, 50, true), 0);
         assert_eq!(o.stats, [200; 5], "经验未满 100 时不重算");
@@ -595,6 +604,7 @@ mod tests {
             stats: [200; 5], base: [45; 5], max_hp: 400, max_mp: 200,
             weapon: None, armor: None, acc: None, gear_exp: [0; 2], test_999: false,
             merit_alloc: [0; 5], merit_spent: 0, raw_hp: 100, raw_mp: 30,
+            trainer_exp: false,
         };
         o.recalc_full(&jobs);
         assert_eq!(o.stats, [85; 5], "base45(档4)+job档4 => 成长4，Lv10 累加40；旧 stats 被完全替换");

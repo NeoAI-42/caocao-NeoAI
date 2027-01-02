@@ -516,6 +516,7 @@ pub fn run_play(data: &Path, out: &Path, route_name: &str, max_ticks: u32) -> bo
     eng.movies = false;
     eng.entropy = 0;
     eng.merit_default = std::env::var("EKD5_MERIT").is_ok();
+    eng.trainer_pref = std::env::var("EKD5_TRAINER").is_ok_and(|v| v == "1");
     // 当前测试条件：无开局额外等级；全员正常初始等级/正常升级；使用既有 cheat 测试模式
     eng.test_level_bonus = Vec::new();
     eng.test_player_999 = false;
@@ -531,6 +532,12 @@ pub fn run_play(data: &Path, out: &Path, route_name: &str, max_ticks: u32) -> bo
     let mut promotions: Vec<String> = Vec::new();
     let mut cheat_logged = false;
     let mut cleared_battle_flags_stage = u32::MAX;
+    let trainer_script = std::env::var("EKD5_TRAINER_SCRIPT").is_ok_and(|v| v == "1");
+    let mut trainer_applied = false;
+    let mut trainer_battle_seen = false;
+    let mut trainer_joined_seen = false;
+    let mut trainer_weapon_seen = false;
+    let mut trainer_armor_seen = false;
     let mut sacrificed: Vec<(u32, usize)> = Vec::new();
     if let Ok(spec) = std::env::var("EKD5_PLAY_SACRIFICE") {
         for part in spec.split(',') {
@@ -624,6 +631,60 @@ pub fn run_play(data: &Path, out: &Path, route_name: &str, max_ticks: u32) -> bo
         if matches!(eng.scene, Scene::Over { .. }) {
             error_msg = Some(format!("战斗失败（Game Over 画面）阶段 {}", eng.stage));
             break;
+        }
+        if trainer_script && !trainer_applied && eng.persons.len() > 119 {
+            trainer_applied = true;
+            let mut notes: Vec<&str> = Vec::new();
+            if eng.trainer_join_person(119) {
+                notes.push("加入人物119");
+            }
+            if let Some(pos) = eng.roster.iter().position(|&p| p == 119) {
+                if pos > 1 && eng.roster.first() == Some(&0) {
+                    eng.roster.remove(pos);
+                    eng.roster.insert(1, 119);
+                }
+            }
+            if eng.trainer_set_officer_base(0, 0, 50) {
+                notes.push("曹操基础武力50");
+            }
+            if eng.trainer_set_officer_stat(0, 0, 200) {
+                notes.push("曹操有效武力200");
+            }
+            if eng.trainer_set_job_field(0, 0, 4) {
+                notes.push("兵种0武力成长4");
+            }
+            if eng.trainer_set_job_field(0, 5, 7) {
+                notes.push("兵种0HP成长7");
+            }
+            if eng.trainer_set_job_field(0, 7, 5) {
+                notes.push("兵种0移动5");
+            }
+            if eng.trainer_set_terrain_field(0, 0, 0, 12) {
+                notes.push("地形0效果120%");
+            }
+            if eng.trainer_set_terrain_field(0, 0, 1, 2) {
+                notes.push("地形0移动消耗2");
+            }
+            if eng.trainer_add_item(22, 9) {
+                notes.push("青釭剑22");
+            }
+            if eng.trainer_add_item(45, 9) {
+                notes.push("黄金铠45");
+            }
+            if eng.trainer_add_item(73, 1) {
+                notes.push("孙子兵法73");
+            }
+            if eng.trainer_add_item(103, 1) {
+                notes.push("经验果103");
+            }
+            if eng.trainer_add_item(88, 1) {
+                notes.push("恢复用米88");
+            }
+            if eng.trainer_adjust_gold(5000) {
+                notes.push("金钱+5000");
+            }
+            let stat_now = eng.officers.get(&0).map_or(0, |o| o.stats[0]);
+            eng.log.push(format!("金手指验证：脚本应用完成（{}）；trainer_on={}；曹操有效武力={}；人物119在队={}", notes.join("、"), eng.trainer_on, stat_now, eng.roster.contains(&119)));
         }
         if (eng.stage == 101 || eng.stage == 115) && eng.stage != cleared_battle_flags_stage {
             cleared_battle_flags_stage = eng.stage;
@@ -793,6 +854,47 @@ pub fn run_play(data: &Path, out: &Path, route_name: &str, max_ticks: u32) -> bo
         }
         prev_hard = eng.hard;
 
+        if trainer_script && trainer_applied {
+            let stage_v = eng.stage;
+            if let Some(b) = eng.battle_mut() {
+                if !b.units.is_empty() {
+                    if !trainer_battle_seen
+                        && b.jobs.get(2).copied() == Some(4)
+                        && b.jobs.get(7).copied() == Some(7)
+                        && b.jobs.get(0).copied() == Some(5)
+                        && b.terrain_tab.get(0).copied() == Some(12)
+                        && b.terrain_tab.get(30).copied() == Some(2)
+                    {
+                        trainer_battle_seen = true;
+                        say(t, &format!("金手指验证：阶段{stage_v} 战斗内兵种成长/移动与地形适性已生效（成长4/HP7/移动5，地形0效果120%/消耗2）"), &mut lf);
+                    }
+                    if !trainer_joined_seen {
+                        if let Some(u) = b.units.iter().find(|u| u.person == 119 && u.side == ekd5::engine::battle::Side::Player && u.visible && u.hp > 0 && u.off.trainer_exp) {
+                            trainer_joined_seen = true;
+                            say(t, &format!("金手指验证：新增人物 119 在阶段{stage_v} 出击并进入战斗（HP {}/{} Lv{} 兵种{} 可获经验={}）", u.hp, u.max_hp, u.level, u.job, u.off.trainer_exp), &mut lf);
+                        }
+                    }
+                    if !trainer_weapon_seen {
+                        if let Some(u) = b.units.iter().find(|u| u.side == ekd5::engine::battle::Side::Player && u.off.weapon.map(|w| w.0) == Some(22)) {
+                            let bonus = u.off.equip_bonus(&b.items, 0);
+                            if bonus > 0 {
+                                trainer_weapon_seen = true;
+                                say(t, &format!("金手指验证：宝物22青釭剑已在战斗装备生效（人物{} 攻击装备加成{}）", u.person, bonus), &mut lf);
+                            }
+                        }
+                    }
+                    if !trainer_armor_seen {
+                        if let Some(u) = b.units.iter().find(|u| u.side == ekd5::engine::battle::Side::Player && u.off.armor.map(|w| w.0) == Some(45)) {
+                            let bonus = u.off.equip_bonus(&b.items, 1);
+                            if bonus > 0 {
+                                trainer_armor_seen = true;
+                                say(t, &format!("金手指验证：宝物45黄金铠已在战斗装备生效（人物{} 防御装备加成{}）", u.person, bonus), &mut lf);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if eng.stage != last_stage {
             last_stage = eng.stage;
             stages_visited.push(last_stage);

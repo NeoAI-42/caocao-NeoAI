@@ -366,7 +366,7 @@ impl<A: Assets> Engine<A> {
     }
 
     /// 装备仓库物品（原作 FUN_0046dcfb / FUN_0046ad6b）：原装备放入该位置
-    fn equip_from_store(&mut self, p: usize, i: usize) -> bool {
+    pub(crate) fn equip_from_store(&mut self, p: usize, i: usize) -> bool {
         let Some(&(id, lv)) = self.inventory.get(i) else { return false };
         let mut o = self.officer(p);
         if !o.can_equip(&self.items, &self.jobs, id) {

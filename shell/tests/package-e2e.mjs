@@ -631,7 +631,7 @@ async function main() {
     need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none'), 2000), '设置面板没有打开');
     const groups = {
       sound: ['sndBgm', 'sndSfx', 'sndVol', 'sndMix'],
-      play: ['autoDialog', 'turnAutoSave', 'meritMode', 'speedReset'],
+      play: ['autoDialog', 'turnAutoSave', 'meritMode', 'trainerPref', 'speedReset'],
       display: ['orient', 'fontBtn', 'hdBtn', 'terrainPct'],
       more: ['syncBtn', 'installBtn'],
     };
@@ -668,8 +668,17 @@ async function main() {
     await toggle('play', 'autoDialog', 'off', 'ekd5-autodialog'); await toggle('play', 'autoDialog', '1', 'ekd5-autodialog');
     await toggle('play', 'turnAutoSave', '0', 'ekd5-turn-autosave'); await toggle('play', 'turnAutoSave', '1', 'ekd5-turn-autosave');
     await toggle('play', 'meritMode', '1', 'ekd5-merit-mode'); await toggle('play', 'meritMode', '0', 'ekd5-merit-mode');
-    const stages = await ev(() => [1, 2, 3, 4].map((v) => window.EKD5SaveIO.parseMeta(v + ';64;;;').stage));
-    need(stages.every((s) => s === 64), '阶段存档 v1–v4 元数据识别失败: ' + JSON.stringify(stages));
+    await toggle('play', 'trainerPref', '1', 'ekd5-trainer'); await toggle('play', 'trainerPref', '0', 'ekd5-trainer');
+    const stages = await ev(() => [1, 2, 3, 4, 5].map((v) => window.EKD5SaveIO.parseMeta(v + ';64;;;').stage));
+    need(stages.every((s) => s === 64), '阶段存档 v1–v5 元数据识别失败: ' + JSON.stringify(stages));
+    const trainerMeta = await ev(() => {
+      const q = window.EKD5SaveIO.parseMeta(JSON.stringify({ stage: 64, trainer: { modified: true } }));
+      const legacy = window.EKD5SaveIO.parseMeta(JSON.stringify({ stage: 64 }));
+      const fields = Array(22).fill(''); fields[0] = '5'; fields[1] = '64'; fields[19] = '1';
+      const snap = window.EKD5SaveIO.parseMeta(fields.join(';'));
+      return { q: q.trainer === true, legacy: legacy.trainer === false, snap: snap.trainer === true && snap.stage === 64 };
+    });
+    need(trainerMeta.q && trainerMeta.legacy && trainerMeta.snap, '金手指存档元数据识别失败: ' + JSON.stringify(trainerMeta));
     await toggle('display', 'hdBtn', '0', 'ekd5-hd');
     await toggle('display', 'hdBtn', '1', 'ekd5-hd');
     await toggle('display', 'terrainPct', '0', 'ekd5-terrain-pct'); await toggle('display', 'terrainPct', '1', 'ekd5-terrain-pct');
@@ -994,6 +1003,52 @@ async function main() {
     await clickCanvas(545 / 640, 445 / 480);
     need(await waitFor(inCamp, 3000), '情报关闭失败');
     return { checked: ['battle', 'bar', 'equip', 'info'] };
+  });
+  if (failed) throw new Error(failed);
+  if (mode === 'web') await step('T3f 金手指窗口：偏好入口、切页、渲染与关闭', async () => {
+    const menuShown = () => ev(() => !document.getElementById('screen').classList.contains('story'));
+    await domClick('#bar #snd');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none'), 2000), '设置面板没有打开');
+    await ev(() => document.getElementById('sndTab-play').click());
+    const prefOn = await ev(() => { const b = document.querySelector('[data-setting="trainerPref"] button[data-value="1"]'); if (!b) return false; b.click(); return true; });
+    need(prefOn, '找不到金手指入口设置');
+    need((await ev(() => window.EKD5_HOST.store.get('ekd5-trainer'))) === '1', '金手指入口偏好未保存');
+    await domClick('#sndClose');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display === 'none'), 2000), '设置面板未关闭');
+    await domClick('#menu');
+    need(await waitFor(menuShown, 3000), '本阵菜单未显示');
+    await sleep(300);
+    const menuSig = await sig();
+    // 菜单箱 x=210、y=120、行高 28：第 11 行（索引 10）金手指的中心约 (320, 446)
+    await clickCanvas(320 / 640, 446 / 480);
+    await sleep(550);
+    const trainerSig = await sig();
+    need(diff(menuSig, trainerSig) > 2.0, '金手指窗口未打开');
+    await shot('10-trainer-officer');
+    let prev = trainerSig;
+    for (let i = 1; i <= 4; i++) {
+      await clickCanvas((52 + i * 98 + 49) / 640, (44 + 12) / 480);
+      await sleep(220);
+      const now = await sig();
+      need(diff(prev, now) > 0.4, '金手指切页画面未刷新: ' + i);
+      await shot('10-trainer-' + i);
+      prev = now;
+    }
+    await page.keyboard.press('Tab');
+    await sleep(220);
+    const tabbed = await sig();
+    need(diff(prev, tabbed) > 0.4, '金手指 Tab 切页未刷新');
+    await page.keyboard.press('Escape');
+    await sleep(300);
+    need(await waitFor(async () => diff(campSig, await sig()) <= 3, 3000), '金手指关闭后未回到本阵');
+    await domClick('#bar #snd');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none'), 2000), '设置面板没有再次打开');
+    await ev(() => document.getElementById('sndTab-play').click());
+    const prefOff = await ev(() => { const b = document.querySelector('[data-setting="trainerPref"] button[data-value="0"]'); if (!b) return false; b.click(); return true; });
+    need(prefOff, '找不到金手指关闭按钮');
+    await domClick('#sndClose');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display === 'none'), 2000), '设置面板未关闭');
+    return { tabs: 5, opened: true };
   });
   if (failed) throw new Error(failed);
   if (mode === 'web') await step('T3e 素材设置：全量加载/覆盖/卸载与基础数据保护', async () => {

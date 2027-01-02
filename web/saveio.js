@@ -78,21 +78,26 @@
     } else if (obj.camp_section !== undefined && obj.camp_section !== null) {
       label = "本阵";
     }
-    return { stage, label, time: "", autoTurn: false };
+    const trainer = !!(obj.trainer && obj.trainer.modified);
+    return { stage, label, time: "", autoTurn: false, trainer };
   }
   function parseMeta(raw) {
-    if (typeof raw !== "string") return { stage: null, label: "", time: "", autoTurn: false };
+    if (typeof raw !== "string") return { stage: null, label: "", time: "", autoTurn: false, trainer: false };
     const t = raw.trim();
     if (t.startsWith("{")) {
       try {
         const j = JSON.parse(t);
-        if (isAutoWrapper(j)) return { stage: Number.isFinite(+j.stage) ? +j.stage : null, label: String(j.label || "自动"), time: String(j.time || ""), autoTurn: true, seq: j.seq | 0 };
+        if (isAutoWrapper(j)) return { stage: Number.isFinite(+j.stage) ? +j.stage : null, label: String(j.label || "自动"), time: String(j.time || ""), autoTurn: true, seq: j.seq | 0, trainer: false };
         if (j && j.stage !== undefined) return quickMeta(j);
       } catch (_) {}
     }
-    const m = /^([1234]);(\d+);/.exec(t);
-    if (m) return { stage: +m[2], label: "阶段存档", time: "", autoTurn: false };
-    return { stage: null, label: "", time: "", autoTurn: false };
+    const m = /^([12345]);(\d+);/.exec(t);
+    if (m) {
+      const fields = t.split(";");
+      const trainer = m[1] === "5" && fields[19] === "1";
+      return { stage: +m[2], label: "阶段存档", time: "", autoTurn: false, trainer };
+    }
+    return { stage: null, label: "", time: "", autoTurn: false, trainer: false };
   }
 
   // ---------- 单存档信封 ----------

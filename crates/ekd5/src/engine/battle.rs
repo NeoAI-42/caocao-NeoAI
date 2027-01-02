@@ -1008,7 +1008,16 @@ impl Battle {
     }
 
     pub fn unit_of(&self, person: usize) -> Option<usize> {
-        self.units.iter().position(|u| u.person == person)
+        let first = self.units.iter().position(|u| u.person == person)?;
+        if self.units[first].off.trainer_exp {
+            return self.units.iter().position(|u| u.person == person && u.side != Side::Player).or(Some(first));
+        }
+        Some(first)
+    }
+
+    /// 出击编号指向玩家部队，人物编号优先指向剧情部队。
+    pub(super) fn sortie_unit(&self, person: usize) -> Option<usize> {
+        self.units.iter().position(|u| u.person == person && u.side == Side::Player).or_else(|| self.unit_of(person))
     }
 
     pub fn at(&self, x: i32, y: i32) -> Option<usize> {
@@ -3907,14 +3916,14 @@ impl Battle {
     }
 
     /// 不能使用俘虏·经验果实的原因（原版 FUN_0041ea39 种类 0x4b·0x4c）
-    fn tool_refusal(&self, inv: usize, t: usize) -> Option<String> {
+    pub(crate) fn tool_refusal(&self, inv: usize, t: usize) -> Option<String> {
         let &(it, _) = self.inventory.get(inv)?;
         let ty = self.items.get(it as usize * 25 + 17).copied()?;
         let o = &self.units[t].off;
         match ty {
             0x46..=0x4A if self.merit_mode => Some("功勋模式下能力果实无法提升能力（可出售）。".into()),
             0x4B => {
-                if o.person >= 0x1A || o.level >= 50 {
+                if (o.person >= 0x1A && !o.trainer_exp) || o.level >= 50 {
                     Some("等级已无法再提升。".into())
                 } else {
                     None
@@ -4010,7 +4019,7 @@ impl Battle {
         }
     }
 
-    fn use_tool(&mut self, inv: usize, t: usize) -> String {
+    pub(crate) fn use_tool(&mut self, inv: usize, t: usize) -> String {
         let Some(&(it, _)) = self.inventory.get(inv) else { return String::new() };
         if self.merit_mode && (0x46..=0x4A).contains(&self.items.get(it as usize * 25 + 17).copied().unwrap_or(0)) {
             return "功勋模式下能力果实无法提升能力（可出售）".into();
@@ -6060,7 +6069,7 @@ impl Battle {
                 }
                 // 预览隐藏的援军·伏兵位部队（半透明）
                 if s.hidden {
-                    if let Some(u) = s.cur_person.and_then(|p| self.unit_of(p)) {
+                    if let Some(u) = s.cur_person.and_then(|p| self.sortie_unit(p)) {
                         if let Some(sp) = &self.units[u].sprite {
                             let step = ((tick / 16) % 2) as usize;
                             let (fr, fl) = match s.dir {
@@ -7020,7 +7029,7 @@ impl Battle {
             .iter()
             .find(|s| s.x == c.0 && s.y == c.1)
             .and_then(|s| s.cur_person)
-            .and_then(|p| self.unit_of(p))
+            .and_then(|p| self.sortie_unit(p))
     }
 
     /// 战斗开始前布置阶段准备：若有可更换的非固定武将·位置则返回 true 并进入 Phase::Deploy
@@ -7030,7 +7039,7 @@ impl Battle {
         }
         let mut slots = Vec::new();
         for (k, &pid) in self.sortie.iter().enumerate() {
-            let Some(u) = self.unit_of(pid) else { continue };
+            let Some(u) = self.sortie_unit(pid) else { continue };
             let un = &self.units[u];
             let fixed = pid == 0 || forced_pids.contains(&pid) || self.s0_scripted_pids.contains(&pid);
             slots.push(DeploySlot {
@@ -7098,7 +7107,7 @@ impl Battle {
         if let Some(first) = self.deploy_slots.iter().find(|s| !s.fixed && s.cur_person.is_some()).or_else(|| self.deploy_slots.first()).cloned() {
             self.cursor = (first.x, first.y);
             self.focus_deploy(first.x, first.y);
-            if let Some(u) = first.cur_person.and_then(|p| self.unit_of(p)) {
+            if let Some(u) = first.cur_person.and_then(|p| self.sortie_unit(p)) {
                 self.info_unit = Some((u, 180));
             }
         }
@@ -7108,7 +7117,7 @@ impl Battle {
 
     fn can_occupy_slot(&self, pid: Option<usize>, slot: &DeploySlot) -> bool {
         let Some(pid) = pid else { return true };
-        let Some(u) = self.unit_of(pid) else { return false };
+        let Some(u) = self.sortie_unit(pid) else { return false };
         slot.hidden || self.move_cost_of(u, slot.x, slot.y).is_some()
     }
 
@@ -7119,7 +7128,7 @@ impl Battle {
                 self.sortie.push(usize::MAX);
             }
             self.sortie[s.sortie_idx] = s.cur_person.unwrap_or(usize::MAX);
-            if let Some(u) = s.cur_person.and_then(|p| self.unit_of(p)) {
+            if let Some(u) = s.cur_person.and_then(|p| self.sortie_unit(p)) {
                 let un = &mut self.units[u];
                 un.x = s.x;
                 un.y = s.y;
@@ -7157,7 +7166,7 @@ impl Battle {
         self.apply_deploy_slots();
         let (bx, by) = (self.deploy_slots[b].x, self.deploy_slots[b].y);
         self.cursor = (bx, by);
-        if let Some(u) = self.deploy_slots[b].cur_person.and_then(|p| self.unit_of(p)) {
+        if let Some(u) = self.deploy_slots[b].cur_person.and_then(|p| self.sortie_unit(p)) {
             self.info_unit = Some((u, 180));
         }
         self.sounds.push("SE02.WAV".into());
@@ -7220,7 +7229,7 @@ impl Battle {
         let (x, y, pid) = (self.deploy_slots[si].x, self.deploy_slots[si].y, self.deploy_slots[si].cur_person);
         self.cursor = (x, y);
         self.focus_deploy(x, y);
-        if let Some(u) = pid.and_then(|p| self.unit_of(p)) {
+        if let Some(u) = pid.and_then(|p| self.sortie_unit(p)) {
             self.info_unit = Some((u, 180));
         }
         self.sounds.push("SE02.WAV".into());
@@ -7231,7 +7240,7 @@ impl Battle {
         self.deploy_slots.clear();
         self.deploy_sel = None;
         self.deploy_hover_btn = None;
-        if let Some(u) = self.unit_of(0).filter(|&u| self.units[u].visible && self.units[u].hp > 0).or_else(|| self.alive(Side::Player).next()) {
+        if let Some(u) = self.sortie_unit(0).filter(|&u| self.units[u].visible && self.units[u].hp > 0).or_else(|| self.alive(Side::Player).next()) {
             let (x, y) = (self.units[u].x, self.units[u].y);
             self.cursor = (x, y);
             self.focus(x, y);
@@ -7562,6 +7571,7 @@ mod tests {
             merit_spent: 0,
             raw_hp: 200,
             raw_mp: 100,
+            trainer_exp: false,
         };
         let hp = off.hp_max(&b.items) as i32;
         let mp = off.mp_max(&b.items) as i32;
@@ -7847,6 +7857,31 @@ mod tests {
         assert_eq!(o.level, expected.level);
         assert_eq!(o.stats, expected.stats, "敌军升级不套用功勋重算");
         assert_eq!((o.max_hp, o.max_mp), (expected.max_hp, expected.max_mp));
+    }
+
+    #[test]
+    fn trainer_promotion_reads_modified_growth_in_both_modes() {
+        let mut b = test_battle().expect("需要原版 DATA.E5");
+        let u = spawn(&mut b, 0, Side::Player, 0, 15, 5, 5);
+        let jobs = Rc::make_mut(&mut b.jobs);
+        jobs[7] = 9;
+        jobs[27 + 7] = 8;
+        jobs[27 + 2] = 4;
+        b.inventory.push((97, 1));
+        assert!(b.tool_refusal(0, u).is_none());
+        let before = b.units[u].off.clone();
+        b.promote_step(u, 0);
+        b.promote_step(u, PROMO_SWAP - 1);
+        assert_eq!(b.units[u].off.max_hp, (before.max_hp + 18).min(500));
+        b.units[u].off = before.clone();
+        b.units[u].job = before.job;
+        b.merit_mode = true;
+        b.promote_step(u, 0);
+        b.promote_step(u, PROMO_SWAP - 1);
+        let o = &b.units[u].off;
+        assert_eq!(o.job, 1);
+        assert_eq!(o.max_hp, (before.raw_hp + 15 * 8).min(500));
+        assert_eq!(o.stats[0], before.base[0] as u16 + 15 * ((4 + Officer::base_grade(before.base[0])) / 2));
     }
 
     #[test]
@@ -8327,5 +8362,37 @@ mod tests {
         assert!(recs.iter().all(|r| r[4] == 6), "紧凑模式英数字格宽应为 6px");
         let xs: Vec<i16> = recs.iter().map(|r| i16::from_le_bytes([r[0], r[1]])).collect();
         assert_eq!(xs[1] - xs[0], 6, "紧凑模式字符间距应为 6px");
+    }
+
+    #[test]
+    fn modified_job_and_terrain_tables_drive_combat_math() {
+        let Some(mut b) = test_battle() else { return };
+        b.terrain = vec![0; 144];
+        b.terrain[5 * 12 + 7] = 1;
+        let a = spawn(&mut b, 0, Side::Player, 0, 10, 5, 5);
+        let d = spawn(&mut b, 1, Side::Enemy, 0, 10, 7, 5);
+        let dmg0 = b.damage_base(a, d, (5, 5), false);
+        let r0 = b.reachable(a).len();
+        // 金手指：地形效果 100% → 200%，移动消耗 1 → 2
+        let mut ter = (*b.terrain_tab).clone();
+        ter[0] = 20;
+        ter[30] = 2;
+        b.terrain_tab = Rc::new(ter);
+        assert_eq!(b.terrain_bonus(0, 5, 5), 200);
+        assert!(b.damage_base(a, d, (5, 5), false) > dmg0, "地形效果修改应真实影响战斗伤害");
+        // 金手指：兵种移动 6 → 5，武力成长 3 → 4，HP 成长 5 → 7
+        let mut jobs = (*b.jobs).clone();
+        jobs[0] = 5;
+        jobs[2] = 4;
+        jobs[7] = 7;
+        b.jobs = Rc::new(jobs);
+        assert_eq!(b.unit_mp(a), 5);
+        assert!(b.reachable(a).len() < r0, "兵种移动/地形消耗修改应缩小移动范围");
+        let before_stats = b.units[a].off.stats[0];
+        let before_hp = b.units[a].off.max_hp;
+        b.units[a].off.base = [45; 5];
+        b.units[a].off.level_up(&b.jobs, 1);
+        assert_eq!(b.units[a].off.stats[0], before_stats + ((4 + Officer::base_grade(45)) >> 1), "升级成长使用修改后的兵种成长档");
+        assert_eq!(b.units[a].off.max_hp, (before_hp + 7).min(500), "升级 HP 成长使用修改后的 HP 成长");
     }
 }

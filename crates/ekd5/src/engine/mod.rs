@@ -18,6 +18,7 @@ mod raster;
 pub mod screen;
 pub mod sortie;
 pub mod story;
+pub mod trainer;
 pub mod ui;
 
 use crate::eex;
@@ -205,6 +206,8 @@ pub struct Engine<A: Assets> {
     pub person_data: Rc<Vec<u8>>,
     /// 读取的武将等级（资料加载后应用）
     pending_offs: Vec<(usize, u8, u8, Option<(u8, u8)>, Option<(u8, u8)>, Option<u8>, [u8; 2], Option<(u8, [u16; 5], u16, u16, Option<[u8; 5]>)>, Option<([u8; 5], u32, u16, u16)>)>,
+    /// 金手指：快照恢复时标记可获经验的人物
+    pending_trainer_exp: Vec<usize>,
     pub items: Rc<Vec<u8>>,
     /// 各章（剧情阶段）商店列表（DATA.E5[2]，36 字节 × 58：u16 武器商主人，u16 道具商主人，武器·防具 16，道具 16，0xFF 无 — 原版 FUN_0041dd5e / FUN_0040e13c）
     pub shops: Rc<Vec<u8>>,
@@ -243,6 +246,12 @@ pub struct Engine<A: Assets> {
     pub last_merit_award: Option<merit::MeritAward>,
     /// Web/CLI 偏好：新游戏是否默认启用功勋模式（不写入存档）
     pub merit_default: bool,
+    /// 金手指：已做过实际修改（存档持久化；未修改时 false = 原版）
+    pub trainer_on: bool,
+    /// 金手指：宿主偏好（默认关；仅用于未修改存档开放本阵入口）
+    pub trainer_pref: bool,
+    /// 本阵“金手指”窗口
+    pub trainer_ui: Option<trainer::TrainerUi>,
     /// 标题确认也可用于启动已恢复的阶段存档（CLI / 测试页）。
     restored_stage: bool,
     /// Web 要保存的共通记录
@@ -393,6 +402,7 @@ impl<A: Assets> Engine<A> {
             officers: HashMap::new(),
             person_data: Rc::new(Vec::new()),
             pending_offs: Vec::new(),
+            pending_trainer_exp: Vec::new(),
             items: Rc::new(Vec::new()),
             shops: Rc::new(Vec::new()),
             strategies: Rc::new(Vec::new()),
@@ -415,6 +425,9 @@ impl<A: Assets> Engine<A> {
             merit_ui: None,
             last_merit_award: None,
             merit_default: false,
+            trainer_on: false,
+            trainer_pref: false,
+            trainer_ui: None,
             restored_stage: false,
             common_out: None,
             tutor: None,
@@ -568,19 +581,27 @@ impl<A: Assets> Engine<A> {
                 Asset::Missing => self.screen.window_tex = Some(Pic::new(32, 48, vec![30; 32 * 48])),
             }
         }
-        if self.jobs.is_empty() {
+        if self.jobs.is_empty() || self.items.is_empty() {
             match (self.packs.get(&mut self.assets, "DATA.E5", 3), self.packs.get(&mut self.assets, "DATA.E5", 4), self.packs.get(&mut self.assets, "DATA.E5", 1), self.packs.get(&mut self.assets, "DATA.E5", 5), self.packs.get(&mut self.assets, "DATA.E5", 2)) {
                 (Ok(j), Ok(t), Ok(i), Ok(st), Ok(sh)) => {
                     self.shops = Rc::new(sh.unwrap_or_default());
                     self.strategies = Rc::new(crate::strategy::parse(&st.unwrap_or_default()));
-                    self.jobs = Rc::new(j.unwrap_or_default());
-                    self.terrain_tab = Rc::new(t.unwrap_or_default());
+                    if !self.trainer_on {
+                        self.jobs = Rc::new(j.unwrap_or_default());
+                        self.terrain_tab = Rc::new(t.unwrap_or_default());
+                    }
                     self.items = Rc::new(i.unwrap_or_default());
                 }
                 _ => return false,
             }
         }
-        let has_eq = self.merit_mode || self.pending_offs.iter().any(|o| o.3.is_some() || o.4.is_some() || o.5.is_some());
+        if self.carry_pending.is_some() && self.trainer_on {
+            // 周目继承：新周目从原版数据表开始，下个 tick 重载后继续处理继承。
+            self.reset_trainer();
+            return false;
+        }
+        let has_eq = self.trainer_on || self.merit_mode || self.pending_offs.iter().any(|o| o.3.is_some() || o.4.is_some() || o.5.is_some());
+        let exp_ids = std::mem::take(&mut self.pending_trainer_exp);
         for (p, lv, ex, w, ar, ac, ge, grown, merit) in std::mem::take(&mut self.pending_offs) {
             if let Some(r) = self.person_data.get(p * 32..p * 32 + 32) {
                 let mut o = crate::officer::Officer::from_data(p, r);
@@ -606,7 +627,12 @@ impl<A: Assets> Engine<A> {
                     o.armor = ar;
                     o.acc = ac;
                     o.gear_exp = ge;
-                    o.fix_legacy_gear();
+                    if !self.trainer_on {
+                        o.fix_legacy_gear();
+                    }
+                }
+                if exp_ids.contains(&p) {
+                    o.trainer_exp = true;
                 }
                 self.officers.insert(p, o);
             }
@@ -615,6 +641,7 @@ impl<A: Assets> Engine<A> {
         if let Some(c) = self.carry_pending.take() {
             // 周目继承是新的一周目：武将保留 base/stats（功勋投入账本已在 Carry 中清零），
             // 未用功勋池与已领取阶段不继承，模式按新游戏偏好决定。
+            self.reset_trainer();
             self.merit_mode = self.merit_default;
             self.merit_pool = 0;
             self.merit_claimed.clear();
@@ -622,10 +649,12 @@ impl<A: Assets> Engine<A> {
             self.last_merit_award = None;
             self.check_regroup_mode();
             for o in self.officers.values_mut() {
+                o.trainer_exp = false;
                 o.clear_merit_ledger();
             }
             for mut o in c.officers {
                 if self.roster.contains(&o.person) {
+                    o.trainer_exp = false;
                     o.clear_merit_ledger();
                     if let Some(r) = self.person_data.get(o.person * 32..o.person * 32 + 32) {
                         o.raw_hp = r.get(23).copied().unwrap_or(0) as u16 | (r.get(24).copied().unwrap_or(0) as u16) << 8;
@@ -904,6 +933,7 @@ impl<A: Assets> Engine<A> {
                         self.merit_claimed.clear();
                         self.merit_ui = None;
                         self.last_merit_award = None;
+                        self.reset_trainer();
                     }
                     // 新游戏/恢复档后，来自另一模式的外部落档不能用于本局重整。
                     self.check_regroup_mode();
@@ -1040,6 +1070,10 @@ impl<A: Assets> Engine<A> {
                             }
                         }
                     }
+                }
+                if self.trainer_ui.is_some() {
+                    self.update_trainer();
+                    return;
                 }
                 if self.merit_ui.is_some() {
                     self.update_merit();
@@ -1793,7 +1827,7 @@ impl<A: Assets> Engine<A> {
                             }
                         }
                         let pid = if a(0) == 1 { b.sortie.get(a(2) as usize).copied() } else { Some(a(1) as usize) };
-                        if let Some(u) = pid.and_then(|p| b.unit_of(p)) {
+                        if let Some(u) = pid.and_then(|p| if a(0) == 1 { b.sortie_unit(p) } else { b.unit_of(p) }) {
                             if b.units[u].gone && a(0) != 1 {
                                 b.units[u].x = a(3);
                                 b.units[u].y = a(4);
@@ -2668,6 +2702,7 @@ impl<A: Assets> Engine<A> {
     fn battle_op(&mut self, op: u16, args: &[Arg]) {
         let a = |i: usize| args.get(i).map_or(0, |a| a.i());
         let persons = self.persons.clone();
+        let person_data = self.person_data.clone();
         let roster = if self.roster.is_empty() { vec![0] } else { self.roster.clone() };
         let sortie_chosen = self.sortie_chosen.clone();
         let avg = self.army_level() as i32;
@@ -2743,7 +2778,12 @@ impl<A: Assets> Engine<A> {
                         (battle::Side::Enemy, r[2].i() == 1, r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[8].i(), r[10].i(), r[11].i())
                     };
                     let mut o = offs.get(&(pid as usize)).cloned().unwrap();
-                    if !roster.contains(&(pid as usize)) {
+                    // 金手指招募的武将也可能是本关的剧情目标。保留剧情部队及其原始能力。
+                    let recruited = o.trainer_exp;
+                    if recruited {
+                        o = crate::officer::Officer::from_data(pid as usize, person_data.get(pid as usize * 32..pid as usize * 32 + 32).unwrap_or_default());
+                    }
+                    if recruited || !roster.contains(&(pid as usize)) {
                         // 宝物解锁轮次敌军列表部队 +3（上限 cap）
                         let lvl = if hard && op == 0x47 { (level_of(lv) as i32 + 3).min(cap) as u8 } else { level_of(lv) };
                         o.deploy(&jobs, rank as u8, chapter, lvl);
@@ -2767,7 +2807,7 @@ impl<A: Assets> Engine<A> {
                         b.list47.push(pid as usize);
                     }
                     // 原版 FUN_00458059 同一人物在列表中重复时（S_13 孙乾 40）使用首格 — 不删除前记录
-                    if b.unit_of(pid as usize).is_some() {
+                    if b.unit_of(pid as usize).is_some_and(|i| !recruited || b.units[i].side != battle::Side::Player) {
                         continue;
                     }
                     b.units.push(u);
@@ -2805,7 +2845,7 @@ impl<A: Assets> Engine<A> {
                     }
                     // 反映在导入（op1c）后选项分支中再次执行 op4b 以改变伏兵位置·方向的战斗（S_20 仓亭十面埋伏）
                     if !b.started {
-                        if let Some(u) = b.sortie.get(i).and_then(|&pid| b.unit_of(pid)) {
+                        if let Some(u) = b.sortie.get(i).and_then(|&pid| b.sortie_unit(pid)) {
                             b.units[u].dir = dir;
                             if hidden {
                                 b.units[u].visible = false;
@@ -2845,7 +2885,7 @@ impl<A: Assets> Engine<A> {
                         let (x, y) = b.slots.get(k).copied().unwrap_or((0, 0));
                         let dir = b.slot_dir.get(k).copied().unwrap_or(0);
                         if let Some(&pid) = b.sortie.get(k).filter(|&&p| p != usize::MAX) {
-                            let u = match b.unit_of(pid) {
+                            let u = match b.sortie_unit(pid) {
                                 Some(u) => Some(u),
                                 None => offs.get(&pid).map(|o| {
                                     let mut nu = b.make_unit(o.clone(), battle::Side::Player, x, y);
@@ -2895,7 +2935,7 @@ impl<A: Assets> Engine<A> {
                 } else {
                     Some(a(1) as usize)
                 };
-                if let Some(u) = pid.and_then(|p| b.unit_of(p)) {
+                if let Some(u) = pid.and_then(|p| if a(0) == 1 { b.sortie_unit(p) } else { b.unit_of(p) }) {
                     if b.units[u].gone {
                         let max_hp = b.units[u].off.hp_max(&b.items) as i32;
                         let max_mp = b.units[u].off.mp_max(&b.items) as i32;
@@ -2934,13 +2974,13 @@ impl<A: Assets> Engine<A> {
                             return false;
                         }
                         match mode {
-                            1 => a(2) >= 0 && b.sortie.get(a(2) as usize) == Some(&u.person),
+                            1 => a(2) >= 0 && b.sortie.get(a(2) as usize).and_then(|&p| b.sortie_unit(p)) == Some(i),
                             2 => {
                                 let in_side = u.in_camp(side);
                                 in_side && (x1..=x2).contains(&u.x) && (y1..=y2).contains(&u.y)
                             }
                             _ if (0x400..=0x402).contains(&a(1)) => b.event_unit == Some(i),
-                            _ => u.person == a(1) as usize,
+                            _ => b.unit_of(a(1) as usize) == Some(i),
                         }
                     })
                     .collect();
@@ -3151,7 +3191,7 @@ impl<A: Assets> Engine<A> {
                 if !b.sortie.contains(&pid) {
                     b.sortie.push(pid);
                 }
-                if b.unit_of(pid).is_none() {
+                if b.sortie_unit(pid).is_none_or(|i| offs[k].trainer_exp && b.units[i].side != battle::Side::Player) {
                     let mut u = b.make_unit(offs[k].clone(), battle::Side::Player, x, y);
                     u.dir = b.slot_dir.get(k).copied().unwrap_or(0);
                     b.units.push(u);
@@ -3823,7 +3863,7 @@ impl<A: Assets> Engine<A> {
             let body: Vec<String> = lines.filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
             // 战斗中 "&数字" = 该出击编号部队（原版 FUN_00415a60：不在地图上则跳过剩余台词）
             let pid = if let (Ok(k), Scene::Battle(b)) = (name.parse::<usize>(), &self.scene) {
-                match b.sortie.get(k).copied().filter(|&p| b.unit_of(p).is_some_and(|u| b.units[u].visible && b.units[u].hp > 0)) {
+                match b.sortie.get(k).copied().filter(|&p| b.sortie_unit(p).is_some_and(|u| b.units[u].visible && b.units[u].hp > 0)) {
                     Some(p) => {
                         name = self.persons.get(p).map(|x| x.name.clone()).unwrap_or_default();
                         Some(p)
@@ -3871,7 +3911,7 @@ impl<A: Assets> Engine<A> {
     /// 当前生效的逻辑画面尺寸：战场（无固定 640×480 弹窗时）按窗口扩展，其余为 640×480
     fn active_view(&self) -> (i32, i32) {
         if let Scene::Battle(b) = &self.scene {
-            if self.sortie_ui.is_none() && self.info_ui.is_none() && self.equip_ui.is_none() && self.merit_ui.is_none() {
+            if self.sortie_ui.is_none() && self.info_ui.is_none() && self.equip_ui.is_none() && self.merit_ui.is_none() && self.trainer_ui.is_none() {
                 let (vw, vh) = self.viewport;
                 // 视口不超过地图本身（按比例缩小），避免小地图在大窗口里出现大片黑边
                 let (mw, mh) = (b.cols * battle::CELL, b.rows * battle::CELL);
@@ -3951,6 +3991,7 @@ impl<A: Assets> Engine<A> {
         self.render_sortie();
         self.render_info();
         self.render_merit();
+        self.render_trainer();
         let scr = &mut self.screen;
         if let Some(e) = &self.error {
             if let Some(f) = &self.font {
@@ -3969,7 +4010,7 @@ impl<A: Assets> Engine<A> {
                 | camp::CampView::Items(..) | camp::CampView::Missed(..))
         });
         if matches!(self.scene, Scene::Story(_)) && self.info_ui.is_none() && self.equip_ui.is_none()
-            && self.sortie_ui.is_none() && self.merit_ui.is_none() && !full_camp && self.error.is_none()
+            && self.sortie_ui.is_none() && self.merit_ui.is_none() && self.trainer_ui.is_none() && !full_camp && self.error.is_none()
         {
             40
         } else {
@@ -3979,7 +4020,7 @@ impl<A: Assets> Engine<A> {
 
     /// 触摸拖动时按指针事件即时平移战场相机（不等逻辑 tick）
     pub fn drag_update(&mut self, mx: i32, my: i32) -> bool {
-        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.merit_ui.is_some() {
+        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.merit_ui.is_some() || self.trainer_ui.is_some() {
             return false;
         }
         if let Scene::Battle(b) = &mut self.scene { b.drag_pan(mx, my) } else { false }
@@ -3987,7 +4028,7 @@ impl<A: Assets> Engine<A> {
 
     /// 新一次按下：重置拖动起点（避免 pointermove 使用上一手势的旧 drag）。
     pub fn drag_begin(&mut self, mx: i32, my: i32) {
-        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.merit_ui.is_some() {
+        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.merit_ui.is_some() || self.trainer_ui.is_some() {
             return;
         }
         if let Scene::Battle(b) = &mut self.scene { b.drag_begin(mx, my); }
@@ -3998,6 +4039,7 @@ impl<A: Assets> Engine<A> {
         let flags: Vec<String> = self.flags.iter().enumerate().filter(|(_, &f)| f).map(|(i, _)| i.to_string()).collect();
         let roster: Vec<String> = self.roster.iter().map(|r| r.to_string()).collect();
         let merit_mode = self.merit_mode;
+        let trainer_on = self.trainer_on;
         let offs: Vec<String> = self
             .officers
             .values()
@@ -4019,17 +4061,20 @@ impl<A: Assets> Engine<A> {
                     o.max_mp,
                     o.base.map(|v| v.to_string()).join(".")
                 );
+                let mut s = basic;
                 if merit_mode {
-                    format!(
-                        "{basic}:{}:{}:{}:{}",
+                    s = format!(
+                        "{s}:{}:{}:{}:{}",
                         o.merit_alloc.map(|v| v.to_string()).join("."),
                         o.merit_spent,
                         o.raw_hp,
                         o.raw_mp
-                    )
-                } else {
-                    basic
+                    );
                 }
+                if trainer_on {
+                    s = format!("{s}:{}", o.trainer_exp as u8);
+                }
+                s
             })
             .collect();
         let inv: Vec<String> = self.inventory.iter().map(|(i, l)| format!("{i}.{l}")).collect();
@@ -4038,7 +4083,9 @@ impl<A: Assets> Engine<A> {
         let ids = |v: &[usize]| v.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(".");
         let chosen = self.sortie_chosen.as_deref().filter(|c| !c.is_empty()).map_or("-".into(), ids);
         let rule = self.last_camp_rule.as_ref().map_or("-".into(), |r| format!("{}/{}/{}", r.max, ids(&r.forced), ids(&r.excluded)));
-        if merit_mode {
+        if trainer_on {
+            format!("5;{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}", self.stage, flags.join(","), roster.join(","), offs.join(","), self.gold, inv.join(","), self.fame, self.face_state, self.chapter, spr.join(","), chosen, rule, self.sortie_max, self.carry as u8, self.hard as u8, self.merit_mode as u8, self.merit_pool, self.merit_claimed.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","), 1u8, trainer::hex_encode(&self.jobs), trainer::hex_encode(&self.terrain_tab))
+        } else if merit_mode {
             format!("4;{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}", self.stage, flags.join(","), roster.join(","), offs.join(","), self.gold, inv.join(","), self.fame, self.face_state, self.chapter, spr.join(","), chosen, rule, self.sortie_max, self.carry as u8, self.hard as u8, self.merit_mode as u8, self.merit_pool, self.merit_claimed.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","))
         } else {
             format!("3;{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}", self.stage, flags.join(","), roster.join(","), offs.join(","), self.gold, inv.join(","), self.fame, self.face_state, self.chapter, spr.join(","), chosen, rule, self.sortie_max, self.carry as u8, self.hard as u8)
@@ -4052,11 +4099,25 @@ impl<A: Assets> Engine<A> {
             return self.quick_restore(s);
         }
         let f: Vec<&str> = s.split(';').collect();
-        if f.len() < 4 || !matches!(f[0], "1" | "2" | "3" | "4") {
+        if f.len() < 4 || !matches!(f[0], "1" | "2" | "3" | "4" | "5") {
             return false;
         }
+        let merit_on = (f[0] == "4" || f[0] == "5") && f.get(16) == Some(&"1");
+        let trainer_on = f[0] == "5";
+        let trainer_tables = if trainer_on {
+            if f.len() < 22 || f.get(19) != Some(&"1") {
+                return false;
+            }
+            let Some(tables) = trainer::decode_tables(f[20], f[21]) else { return false };
+            Some(tables)
+        } else {
+            None
+        };
         let Ok(stage) = f[1].parse() else { return false };
         self.stage = stage;
+        self.officers.clear();
+        self.quick = None;
+        self.saved = None;
         self.flags.fill(false);
         for x in f[2].split(',').filter_map(|v| v.parse::<usize>().ok()) {
             if x < self.flags.len() {
@@ -4064,6 +4125,7 @@ impl<A: Assets> Engine<A> {
             }
         }
         self.roster = f[3].split(',').filter_map(|v| v.parse().ok()).collect();
+        let mut exp_ids: Vec<usize> = Vec::new();
         self.pending_offs = f.get(4).map_or(Vec::new(), |o| {
             o.split(',').filter_map(|e| {
                 let v: Vec<&str> = e.split(':').collect();
@@ -4078,12 +4140,20 @@ impl<A: Assets> Engine<A> {
                     Some((v.get(8)?.parse().ok()?, st.try_into().ok()?, v.get(10)?.parse().ok()?, v.get(11)?.parse().ok()?, base))
                 };
                 let merit = (|| -> Option<([u8; 5], u32, u16, u16)> {
-                    if f[0] != "4" || f.get(16) != Some(&"1") {
+                    if !merit_on {
                         return None;
                     }
                     let alloc: [u8; 5] = v.get(13)?.split('.').map(|x| x.parse().ok()).collect::<Option<Vec<u8>>>()?.try_into().ok()?;
                     Some((alloc, v.get(14)?.parse().ok()?, v.get(15)?.parse().ok()?, v.get(16)?.parse().ok()?))
                 })();
+                if trainer_on {
+                    let exp_at = if merit_on { 17 } else { 13 };
+                    if v.get(exp_at).copied() == Some("1") {
+                        if let Some(p) = n(0) {
+                            exp_ids.push(p as usize);
+                        }
+                    }
+                }
                 let eq = |i: usize| -> Option<(u8, u8)> {
                     let (a, b) = v.get(i)?.split_once('.')?;
                     let a: u8 = a.parse().ok()?;
@@ -4092,6 +4162,7 @@ impl<A: Assets> Engine<A> {
                 Some((n(0)? as usize, n(1)? as u8, n(2)? as u8, eq(3), eq(4), n(5).filter(|&x| x != 255).map(|x| x as u8), [n(6).unwrap_or(0) as u8, n(7).unwrap_or(0) as u8], grown(&v), merit))
             }).collect()
         });
+        self.pending_trainer_exp = exp_ids;
         self.gold = f.get(5).and_then(|g| g.parse().ok()).unwrap_or(0);
         self.inventory = f.get(6).map_or(Vec::new(), |s| {
             s.split(',').filter_map(|e| {
@@ -4117,13 +4188,23 @@ impl<A: Assets> Engine<A> {
         self.sortie_max = f.get(13).and_then(|g| g.parse().ok()).unwrap_or(1);
         self.carry = f.get(14) == Some(&"1");
         self.hard = f.get(15) == Some(&"1");
-        self.merit_mode = f[0] == "4" && f.get(16) == Some(&"1");
+        self.merit_mode = merit_on;
         self.merit_pool = if self.merit_mode { f.get(17).and_then(|x| x.parse().ok()).unwrap_or(0) } else { 0 };
         self.merit_claimed = if self.merit_mode {
             f.get(18).map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default()
         } else {
             Vec::new()
         };
+        let was_trainer = self.trainer_on;
+        self.trainer_on = trainer_on;
+        self.trainer_ui = None;
+        if let Some((j, t)) = trainer_tables {
+            self.jobs = Rc::new(j);
+            self.terrain_tab = Rc::new(t);
+        } else if was_trainer {
+            self.jobs = Rc::new(Vec::new());
+            self.terrain_tab = Rc::new(Vec::new());
+        }
         self.merit_ui = None;
         self.last_merit_award = None;
         self.restored_stage = true;
@@ -4262,7 +4343,7 @@ impl<A: Assets> Engine<A> {
 
     /// 打开战斗菜单（Web 按钮）
     pub fn open_menu(&mut self) {
-        if self.merit_ui.is_some() {
+        if self.merit_ui.is_some() || self.trainer_ui.is_some() {
             return;
         }
         if self.camp.is_some() {
@@ -4274,7 +4355,7 @@ impl<A: Assets> Engine<A> {
 
     /// 右侧栏“菜单”当前是否真的可用（避免剧情/过场/动画中按了没反应）
     pub fn can_open_menu(&self) -> bool {
-        if self.merit_ui.is_some() {
+        if self.merit_ui.is_some() || self.trainer_ui.is_some() {
             return false;
         }
         if self.error.is_some() || self.wait != Wait::None || self.vm.as_ref().is_some_and(|v| v.running) {
@@ -4311,7 +4392,7 @@ impl<A: Assets> Engine<A> {
         if self.error.is_some() {
             return false;
         }
-        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.merit_ui.is_some() || self.camp.is_some() {
+        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.merit_ui.is_some() || self.trainer_ui.is_some() || self.camp.is_some() {
             return true;
         }
         matches!(&self.scene, Scene::Battle(b) if b.started && !matches!(b.phase, battle::Phase::Over { .. }))

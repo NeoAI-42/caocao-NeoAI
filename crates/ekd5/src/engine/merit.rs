@@ -571,6 +571,7 @@ mod tests {
             merit_spent: 0,
             raw_hp: 100,
             raw_mp: 30,
+            trainer_exp: false,
         }
     }
 

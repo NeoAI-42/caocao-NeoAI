@@ -20,6 +20,7 @@ pub fn run_item_tests(data: &Path, out: Option<&Path>) -> bool {
         max_hp: 400, max_mp: 200, weapon: None, armor: None, acc: None,
         gear_exp: [0; 2], test_999: false,
         merit_alloc: [0; 5], merit_spent: 0, raw_hp: 400, raw_mp: 200,
+        trainer_exp: false,
     };
     let mut first_compatible = |id: u8| -> Option<u8> {
         for job in 0..53u8 {

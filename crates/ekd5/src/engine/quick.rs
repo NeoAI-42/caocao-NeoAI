@@ -58,6 +58,18 @@ pub struct MeritSave {
     pub claimed: Vec<u32>,
 }
 
+/// 金手指的中途存档状态（仅已修改时写入；未修改时不出现，保持原版存档形状）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct TrainerSave {
+    pub modified: bool,
+    /// 已修改的兵种表（十六进制）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub jobs: String,
+    /// 已修改的地形表（十六进制）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub terrain: String,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct QuickSave {
     pub v: u32,
@@ -100,6 +112,9 @@ pub struct QuickSave {
     /// 功勋模式状态（关闭时不写，保持旧存档字节不变）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merit: Option<MeritSave>,
+    /// 金手指状态（未修改时不写，保持原版/功勋存档形状不变）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trainer: Option<TrainerSave>,
 }
 
 fn on(flags: &[bool]) -> Vec<usize> {
@@ -112,7 +127,7 @@ impl<A: Assets> Engine<A> {
         if self.error.is_some() || self.tutor.is_some() || self.wait != Wait::None {
             return false;
         }
-        if self.merit_ui.is_some() {
+        if self.merit_ui.is_some() || self.trainer_ui.is_some() {
             return false;
         }
         if let Some(c) = &self.camp {
@@ -202,6 +217,11 @@ impl<A: Assets> Engine<A> {
             carry: self.carry,
             hard: self.hard,
             merit: self.merit_mode.then(|| MeritSave { enabled: true, pool: self.merit_pool, claimed: self.merit_claimed.clone() }),
+            trainer: self.trainer_on.then(|| TrainerSave {
+                modified: true,
+                jobs: super::trainer::hex_encode(&self.jobs),
+                terrain: super::trainer::hex_encode(&self.terrain_tab),
+            }),
             battle,
         };
         if !self.merit_mode {
@@ -238,9 +258,17 @@ impl<A: Assets> Engine<A> {
     /// 外部自动存档可能来自同一关的另一种模式，不能用于本局重整。
     pub(super) fn check_regroup_mode(&mut self) {
         if let Some((_, raw)) = &self.camp_snap {
-            let enabled = serde_json::from_str::<QuickSave>(raw).ok()
-                .is_some_and(|q| q.merit.is_some_and(|m| m.enabled));
-            if enabled != self.merit_mode {
+            let parsed = serde_json::from_str::<QuickSave>(raw).ok();
+            let enabled = parsed.as_ref().is_some_and(|q| q.merit.as_ref().is_some_and(|m| m.enabled));
+            let trainer_same = match parsed.as_ref().and_then(|q| q.trainer.as_ref()) {
+                Some(t) if t.modified => {
+                    self.trainer_on
+                        && t.jobs == super::trainer::hex_encode(&self.jobs)
+                        && t.terrain == super::trainer::hex_encode(&self.terrain_tab)
+                }
+                _ => !self.trainer_on,
+            };
+            if enabled != self.merit_mode || !trainer_same {
                 self.camp_snap = None;
             }
         }
@@ -249,6 +277,16 @@ impl<A: Assets> Engine<A> {
     /// 读取中途存档（标题画面之前）。实际场景在读取阶段资料时创建
     pub fn quick_restore(&mut self, s: &str) -> bool {
         let Ok(q) = serde_json::from_str::<QuickSave>(s) else { return false };
+        let tables = match &q.trainer {
+            Some(t) if t.modified => {
+                let Some(tables) = super::trainer::decode_tables(&t.jobs, &t.terrain) else { return false };
+                Some(tables)
+            }
+            Some(_) => return false,
+            None => None,
+        };
+        self.pending_offs.clear();
+        self.pending_trainer_exp.clear();
         self.stage = q.stage;
         self.flags.fill(false);
         for &i in &q.flags {
@@ -259,8 +297,10 @@ impl<A: Assets> Engine<A> {
         self.roster = q.roster.clone();
         self.officers = q.officers.iter().map(|o| (o.person, o.clone())).collect();
         // 修正旧版本中错误写入的装备
-        for o in self.officers.values_mut() {
-            o.fix_legacy_gear();
+        if tables.is_none() {
+            for o in self.officers.values_mut() {
+                o.fix_legacy_gear();
+            }
         }
         self.gold = q.gold;
         self.inventory = q.inventory.clone();
@@ -295,6 +335,16 @@ impl<A: Assets> Engine<A> {
             self.merit_mode = false;
             self.merit_pool = 0;
             self.merit_claimed.clear();
+        }
+        let was_trainer = self.trainer_on;
+        self.trainer_on = tables.is_some();
+        self.trainer_ui = None;
+        if let Some((jobs, terrain)) = tables {
+            self.jobs = std::rc::Rc::new(jobs);
+            self.terrain_tab = std::rc::Rc::new(terrain);
+        } else if was_trainer {
+            self.jobs = std::rc::Rc::new(Vec::new());
+            self.terrain_tab = std::rc::Rc::new(Vec::new());
         }
         self.merit_ui = None;
         self.restored_stage = false;
