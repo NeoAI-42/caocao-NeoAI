@@ -435,6 +435,10 @@ async function main() {
     await domClick('#guide');
     const opened = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); return !!r && getComputedStyle(r).display !== 'none'; }), 5000);
     need(opened, '点击攻略按钮未打开攻略浮层');
+    const growthTab = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.querySelector('#tabs button[data-tab="growth"]'); if (!b) return false; b.click(); return true; });
+    need(growthTab, '攻略浮层找不到成长页签');
+    const meritGuide = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const v = sh && sh.getElementById('view'); return !!(v && v.textContent.includes('功勋模式')); }), 5000);
+    need(meritGuide, '攻略成长页缺少功勋模式说明');
     const closed = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.getElementById('gClose'); if (!b) return false; b.click(); return true; });
     need(closed, '找不到攻略浮层关闭按钮');
     need(await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); return !r || getComputedStyle(r).display === 'none'; }), 3000), '攻略浮层未关闭');
@@ -627,7 +631,7 @@ async function main() {
     need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('sndOverlay')).display !== 'none'), 2000), '设置面板没有打开');
     const groups = {
       sound: ['sndBgm', 'sndSfx', 'sndVol', 'sndMix'],
-      play: ['autoDialog', 'turnAutoSave', 'speedReset'],
+      play: ['autoDialog', 'turnAutoSave', 'meritMode', 'speedReset'],
       display: ['orient', 'fontBtn', 'hdBtn', 'terrainPct'],
       more: ['syncBtn', 'installBtn'],
     };
@@ -663,6 +667,9 @@ async function main() {
     await toggle('sound', 'sndSfx', '0', 'ekd5-sfx'); await toggle('sound', 'sndSfx', '1', 'ekd5-sfx');
     await toggle('play', 'autoDialog', 'off', 'ekd5-autodialog'); await toggle('play', 'autoDialog', '1', 'ekd5-autodialog');
     await toggle('play', 'turnAutoSave', '0', 'ekd5-turn-autosave'); await toggle('play', 'turnAutoSave', '1', 'ekd5-turn-autosave');
+    await toggle('play', 'meritMode', '1', 'ekd5-merit-mode'); await toggle('play', 'meritMode', '0', 'ekd5-merit-mode');
+    const stages = await ev(() => [1, 2, 3, 4].map((v) => window.EKD5SaveIO.parseMeta(v + ';64;;;').stage));
+    need(stages.every((s) => s === 64), '阶段存档 v1–v4 元数据识别失败: ' + JSON.stringify(stages));
     await toggle('display', 'hdBtn', '0', 'ekd5-hd');
     await toggle('display', 'hdBtn', '1', 'ekd5-hd');
     await toggle('display', 'terrainPct', '0', 'ekd5-terrain-pct'); await toggle('display', 'terrainPct', '1', 'ekd5-terrain-pct');

@@ -90,7 +90,7 @@
         if (j && j.stage !== undefined) return quickMeta(j);
       } catch (_) {}
     }
-    const m = /^([123]);(\d+);/.exec(t);
+    const m = /^([1234]);(\d+);/.exec(t);
     if (m) return { stage: +m[2], label: "阶段存档", time: "", autoTurn: false };
     return { stage: null, label: "", time: "", autoTurn: false };
   }

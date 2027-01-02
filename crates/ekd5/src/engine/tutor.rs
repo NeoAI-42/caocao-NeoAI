@@ -359,8 +359,13 @@ impl<A: Assets> Engine<A> {
             }
             Act::LevelUp(n) => {
                 let jobs = self.jobs.clone();
+                let merit = self.merit_mode;
                 let mut o = self.officer(0);
+                let old_level = o.level;
                 o.level_up(&jobs, n);
+                if merit && o.level != old_level {
+                    o.recalc_full(&jobs);
+                }
                 self.officers.insert(0, o.clone());
                 if let Scene::Battle(b) = &mut self.scene {
                     if let Some(u) = b.unit_of(0) {

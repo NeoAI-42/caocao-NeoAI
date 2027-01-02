@@ -325,6 +325,9 @@
   // 移动范围格子显示地形适性百分比（默认开；关闭时写 ekd5-terrain-pct=0）
   let terrainPct = true;
   try { terrainPct = store.get("ekd5-terrain-pct") !== "0"; } catch (_) {}
+  // 功勋模式：默认关；只决定之后新开局的默认状态，存档自身保存模式
+  let meritMode = false;
+  try { meritMode = store.get("ekd5-merit-mode") === "1"; } catch (_) {}
   const AUTO_SLOT_FIRST = 700, AUTO_SLOT_LAST = 999, AUTO_SLOT_COUNT = 300;
   try {
     bgmOn = store.get("ekd5-bgm") !== "0"; sfxOn = store.get("ekd5-sfx") !== "0";
@@ -859,7 +862,7 @@
   ];
   const settingGroupHelp = {
     sound: "开启“与其他应用混音”后，会与 YouTube 等其他应用的声音同时播放。\niPhone 开启混音时，若打开静音开关，游戏声音也会静音。",
-    play: "“按住快进”按钮：点击切换战斗速度，按住可快进对话（F 键切换速度，R 键按住快进）。自动推进对话只影响对话与字幕等待。\n每回合自动存档默认开启：每次轮到曹操军时自动保存一个存档（最多300个，从999号槽往回存，存满后覆盖最早的自动存档，不会覆盖手动存档）。",
+    play: "“按住快进”按钮：点击切换战斗速度，按住可快进对话（F 键切换速度，R 键按住快进）。自动推进对话只影响对话与字幕等待。\n每回合自动存档默认开启：每次轮到曹操军时自动保存一个存档（最多300个，从999号槽往回存，存满后覆盖最早的自动存档，不会覆盖手动存档）。\n功勋模式只对之后开始的新游戏生效，旧存档不受影响；开启后战斗胜利获得共享功勋，可在本阵“功勋分配”中手动提升武将能力。",
     display: "“铺满”会把 4:3 画面拉伸填满屏幕；切换屏幕方向会立即重新布局。",
   };
   const devBuild = () => BUILD_VER === "dev" || new URLSearchParams(location.search).has("dev");
@@ -885,6 +888,9 @@
     { id: "turnAutoSave", group: "play", label: "每回合自动存档", kind: "segments", key: "ekd5-turn-autosave",
       options: [["1", "开"], ["0", "关"]], get: () => (turnAutoSave ? "1" : "0"),
       set: (v) => { turnAutoSave = v === "1"; try { w.set_turn_autosave(turnAutoSave ? 1 : 0); } catch (_) {} } },
+    { id: "meritMode", group: "play", label: "功勋模式（新游戏）", kind: "segments", key: "ekd5-merit-mode",
+      options: [["1", "开"], ["0", "关"]], get: () => (meritMode ? "1" : "0"),
+      set: (v) => { meritMode = v === "1"; try { w.set_merit_mode_pref(meritMode ? 1 : 0); } catch (_) {} } },
     { id: "speedReset", group: "play", kind: "action", label: () => `当前速度：×${speed}`, actionText: "重置为 ×1",
       disabled: () => speed === 1,
       run: () => { speed = 1; autoNext = 0; autoWaiting = false; showSpeed(); try { store.set("ekd5-speed", "1"); } catch (_) {} refreshSettingsValues(); } },
@@ -1690,6 +1696,7 @@
     applyPortraits();
     try { w.set_turn_autosave(!isTestMode && turnAutoSave ? 1 : 0); } catch (_) {}
     try { w.set_terrain_pct(terrainPct ? 1 : 0); } catch (_) {}
+    try { w.set_merit_mode_pref(meritMode ? 1 : 0); } catch (_) {}
     try { requestViewport(); } catch (_) {}
     try { const c = store.get("ekd5-common"); if (c) withStr(c, (p, n) => w.set_common(p, n)); } catch (_) {}
     try { const a = ls.get("ekd5-save"); if (a && a[0] === "{") withStr(a, (p, n) => w.set_regroup(p, n)); } catch (_) {}
@@ -1968,7 +1975,7 @@
   function collectLocalSaveEntries() {
     const out = [];
     const auto = ls.get("ekd5-save");
-    if (auto && !/^[123];0;/.test(auto)) {
+    if (hasStageSave(auto)) {
       const m = EKD5SaveIO.parseMeta(auto);
       out.push({ id: "special-stageAuto", kind: "stageAuto", raw: auto, stage: m.stage, label: m.label || "阶段自动存档", time: "" });
     }
@@ -2432,6 +2439,7 @@
   { const a = ls.get("ekd5-save"); if (a && a[0] === "{") withStr(a, (p, n) => w.set_regroup(p, n)); }
   try { w.set_turn_autosave(!isTestMode && turnAutoSave ? 1 : 0); } catch (_) {}
   try { w.set_terrain_pct(terrainPct ? 1 : 0); } catch (_) {}
+  try { w.set_merit_mode_pref(meritMode ? 1 : 0); } catch (_) {}
   let testAutoTitle = false, testSkipIntro = false, testPulse = 0;
   if (isTestMode) {
     const testMap = parseInt(urlParams.get("map") || "0", 10) || 0;
@@ -2749,7 +2757,7 @@
   }
   // 横竖屏共用同一张完整标题画面，由 CSS object-fit 适配窗口。
   function hasStageSave(auto) {
-    return !!auto && !/^[123];0;/.test(auto);
+    return !!auto && !/^[1234];0;/.test(auto);
   }
   function initCover() {
     // 预热原版标题的 32 帧淡入，停在确认前。只取画面，等待玩家选择。

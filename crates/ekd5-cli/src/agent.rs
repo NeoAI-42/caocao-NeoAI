@@ -587,6 +587,7 @@ fn j_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> { v.get(k).and_then(|x| x
 impl Agent {
     fn new(data: PathBuf, saves: PathBuf, seed: u32, load: Option<&PathBuf>, guide: Option<PathBuf>) -> Self {
         let mut eng = Engine::new(DirAssets::new(&data));
+        eng.merit_default = std::env::var("EKD5_MERIT").is_ok();
         eng.screen.hires = true;
         let seed_v = if seed == 0 {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32 ^ d.subsec_nanos()).unwrap_or(1) | 1
@@ -658,11 +659,13 @@ impl Agent {
     fn reset_for_load(&mut self) {
         let turn_autosave = self.eng.turn_autosave;
         let terrain_pct = self.eng.terrain_pct_on;
+        let merit_default = self.eng.merit_default;
         let mut next = Engine::new(DirAssets::new(&self.data));
         next.screen.hires = true;
         next.entropy = self.seed.max(1);
         next.turn_autosave = turn_autosave;
         next.terrain_pct_on = terrain_pct;
+        next.merit_default = merit_default;
         if let Ok(c) = std::fs::read_to_string(self.saves.join("common.txt")) { next.set_common(&c); }
         if let Ok(a) = std::fs::read_to_string(self.saves.join("autosave.json")) { next.set_regroup(&a); }
         self.eng = next;

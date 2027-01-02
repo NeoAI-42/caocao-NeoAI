@@ -266,6 +266,7 @@ fn shots(data: PathBuf, out: PathBuf, ticks: u32, every: u32) {
     eng.autoplay = std::env::var("EKD5_AUTOPLAY").is_ok();
     eng.cheat = std::env::var("EKD5_CHEAT").is_ok();
     eng.turn_autosave = std::env::var("EKD5_TURN_AUTOSAVE").is_ok();
+    eng.merit_default = std::env::var("EKD5_MERIT").is_ok();
     eng.minimap_on = std::env::var("EKD5_MINIMAP").is_ok();
     // 试验: EKD5_VIEWPORT=宽x高 —— 战场扩展视口（窗口更大时显示更多地图）
     if let Some((w, h)) = std::env::var("EKD5_VIEWPORT").ok().and_then(|v| {

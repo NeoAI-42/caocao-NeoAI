@@ -270,6 +270,12 @@ pub extern "C" fn set_terrain_pct(on: i32) {
     with(|app| app.engine.terrain_pct_on = on != 0)
 }
 
+/// 新游戏默认是否启用功勋模式（只影响新开局；存档自身保存模式）
+#[no_mangle]
+pub extern "C" fn set_merit_mode_pref(on: i32) {
+    with(|app| app.engine.merit_default = on != 0)
+}
+
 /// 中途保存：将 JSON 写入 out（无法保存则长度为 0）
 #[no_mangle]
 pub extern "C" fn quick_save() -> *const u8 {
@@ -306,6 +312,7 @@ pub extern "C" fn reset_engine() {
         next.viewport = old.viewport;
         next.movies = old.movies;
         next.terrain_pct_on = old.terrain_pct_on;
+        next.merit_default = old.merit_default;
         next.turn_autosave = old.turn_autosave;
         app.engine = next;
         app.out.clear();

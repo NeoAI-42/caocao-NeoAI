@@ -376,6 +376,8 @@ pub struct Battle {
     pub col: [u8; 7],
     /// 测试用：我军强化
     pub cheat: bool,
+    /// 功勋模式（由 Engine 在创建 / 读档时注入；关闭时走原版全部规则）
+    pub merit_mode: bool,
     /// 测试用：我军先原地结阵迎击数回合再推进（自动通关测试，不是原版行为）
     pub test_hold_ai: bool,
     pub test_wait_until_turn: i32,
@@ -509,6 +511,8 @@ pub struct Battle {
     pub no_retire_line: Vec<usize>,
     /// 是否已发回合限制超时通知（原版 FUN_00450f0b：“战斗拖延太久，我军撤退。” → 曹操军撤退）
     pub limit_said: bool,
+    /// 战斗脚本允许主动撤退后继续剧情，仍可能设置胜利旗标。
+    pub merit_withdrew: bool,
     /// 受击方原本朝向（打击期间看着攻击者，原版 FUN_00405aa4 还原）
     def_dirs: Vec<(usize, u8)>,
     /// 会心蓄力进行（原版 FUN_00404849 单位 8：SE33 + 6 单位期间渐亮），本次打击是否已做，弓部队 8 单位停顿进行
@@ -691,6 +695,7 @@ impl Battle {
             attack_target: None,
             col: [85, 58, 85, 58, 18, 251, 31],
             cheat: false,
+            merit_mode: false,
             test_hold_ai: false,
             test_wait_until_turn: 0,
             test_beacon: None,
@@ -771,6 +776,7 @@ impl Battle {
             retire_said: Vec::new(),
             no_retire_line: Vec::new(),
             limit_said: false,
+            merit_withdrew: false,
             def_dirs: Vec::new(),
             charge: None,
             charged: false,
@@ -1855,7 +1861,7 @@ impl Battle {
             let items = self.items.clone();
             let jobs = self.jobs.clone();
             let e = self.units[u].off.gear_base(&items) * best / 10;
-            self.units[u].off.gain_exp(&jobs, e);
+            self.units[u].off.gain_exp_with_merit(&jobs, e, self.merit_mode);
         }
         let un = &self.units[u];
         if un.off.level as i32 > un.level {
@@ -2503,7 +2509,8 @@ impl Battle {
                     self.units[i].mp += mp_add;
                     if exp_gain > 0 {
                         let jobs = self.jobs.clone();
-                        let ups = self.units[i].off.gain_exp(&jobs, exp_gain);
+                        let merit = self.merit_mode && side == Side::Player;
+                        let ups = self.units[i].off.gain_exp_with_merit(&jobs, exp_gain, merit);
                         if ups > 0 {
                             let lv = self.units[i].off.level as i32;
                             self.levelups.push_back((i, lv));
@@ -3905,6 +3912,7 @@ impl Battle {
         let ty = self.items.get(it as usize * 25 + 17).copied()?;
         let o = &self.units[t].off;
         match ty {
+            0x46..=0x4A if self.merit_mode => Some("功勋模式下能力果实无法提升能力（可出售）。".into()),
             0x4B => {
                 if o.person >= 0x1A || o.level >= 50 {
                     Some("等级已无法再提升。".into())
@@ -3933,8 +3941,11 @@ impl Battle {
         match t {
             0 => {
                 let (jobs, items, tick) = (self.jobs.clone(), self.items.clone(), self.anim_tick);
+                let merit = self.merit_mode;
                 let un = &mut self.units[target];
-                un.off.promote_gain(&jobs);
+                if !merit {
+                    un.off.promote_gain(&jobs);
+                }
                 un.max_hp = un.off.hp_max(&items) as i32;
                 un.hp = un.max_hp;
                 un.mp = un.off.mp_max(&items) as i32;
@@ -3946,8 +3957,17 @@ impl Battle {
                 self.sounds.push("SE33.WAV".into());
             }
             _ if t == PROMO_SWAP - 1 => {
+                let merit = self.merit_mode;
+                let jobs = self.jobs.clone();
+                let items = self.items.clone();
                 let un = &mut self.units[target];
                 un.off.job += 1;
+                if merit {
+                    un.off.recalc_full(&jobs);
+                    un.max_hp = un.off.hp_max(&items) as i32;
+                    un.hp = un.max_hp;
+                    un.mp = un.off.mp_max(&items) as i32;
+                }
                 un.job = un.off.job;
                 un.sprite_idx = sprite_index(un.person, un.job, un.side);
                 (un.sprite, un.atk, un.spc) = (None, None, None);
@@ -3992,11 +4012,15 @@ impl Battle {
 
     fn use_tool(&mut self, inv: usize, t: usize) -> String {
         let Some(&(it, _)) = self.inventory.get(inv) else { return String::new() };
+        if self.merit_mode && (0x46..=0x4A).contains(&self.items.get(it as usize * 25 + 17).copied().unwrap_or(0)) {
+            return "功勋模式下能力果实无法提升能力（可出售）".into();
+        }
         self.inventory.remove(inv);
         let rec = |i: usize| self.items.get(it as usize * 25 + i).copied().unwrap_or(0);
         let (ty, v) = (rec(17), rec(21) as i32);
         let jobs = self.jobs.clone();
         let items = self.items.clone();
+        let merit = self.merit_mode;
         let mid = (self.units[t].x * CELL + CELL / 2, self.units[t].y * CELL + CELL / 2);
         let un = &mut self.units[t];
         match ty {
@@ -4052,7 +4076,7 @@ impl Battle {
             }
             0x4B => {
                 // 原版 FUN_0041f929：经验果实经验+100（升级）同时将 HP·MP 也全部恢复到最大值
-                let ups = un.off.gain_exp(&jobs, v as u32);
+                let ups = un.off.gain_exp_with_merit(&jobs, v as u32, merit);
                 un.max_hp = un.off.hp_max(&items) as i32;
                 un.hp = un.max_hp;
                 un.mp = un.off.mp_max(&items) as i32;
@@ -4671,7 +4695,9 @@ impl Battle {
         if e > 0 {
             let m = format!("@经验 {} +{e}", self.units[x].person);
             self.cast_log.push(m);
-            let ups = self.units[x].off.gain_exp(&self.jobs.clone(), e);
+            let jobs = self.jobs.clone();
+            let merit = self.merit_mode && self.units[x].side == Side::Player;
+            let ups = self.units[x].off.gain_exp_with_merit(&jobs, e, merit);
             if ups > 0 {
                 let lv = self.units[x].off.level as i32;
                 self.levelups.push_back((x, lv));
@@ -4704,6 +4730,10 @@ impl Battle {
             let old_max = un.max_hp;
             un.max_hp = un.off.hp_max(&items) as i32;
             un.hp += un.max_hp - old_max;
+            if self.merit_mode && un.side == Side::Player {
+                un.hp = un.hp.clamp(1, un.max_hp.max(1));
+                un.mp = un.mp.min(un.off.mp_max(&items) as i32);
+            }
             un.level = lv;
             let un = &self.units[u];
             let name = self.unit_display_name(un.person);
@@ -7528,6 +7558,10 @@ mod tests {
             acc: None,
             gear_exp: [0; 2],
             test_999: false,
+            merit_alloc: [0; 5],
+            merit_spent: 0,
+            raw_hp: 200,
+            raw_mp: 100,
         };
         let hp = off.hp_max(&b.items) as i32;
         let mp = off.mp_max(&b.items) as i32;
@@ -7798,6 +7832,87 @@ mod tests {
         b.units[u].off.level = 50;
         b.inventory.push((103, 1));
         assert!(b.tool_refusal(0, u).is_some(), "Lv50 部队不能使用经验之果");
+    }
+
+    #[test]
+    fn merit_flush_exp_does_not_recalculate_enemies() {
+        let Some(mut b) = test_battle() else { return };
+        let u = spawn(&mut b, 200, Side::Enemy, 0, 10, 5, 5);
+        b.merit_mode = true;
+        let mut expected = b.units[u].off.clone();
+        expected.gain_exp(&b.jobs, 100);
+        b.strike_exp.push((u, 100));
+        b.flush_exp(u);
+        let o = &b.units[u].off;
+        assert_eq!(o.level, expected.level);
+        assert_eq!(o.stats, expected.stats, "敌军升级不套用功勋重算");
+        assert_eq!((o.max_hp, o.max_mp), (expected.max_hp, expected.max_mp));
+    }
+
+    #[test]
+    fn merit_promotion_recalculates_new_job_without_promote_gain_bonus() {
+        let Some(mut b) = test_battle() else { return };
+        let u = spawn(&mut b, 0, Side::Player, 0, 15, 5, 5);
+        b.merit_mode = true;
+        let before = b.units[u].off.clone();
+        let mut expected = before.clone();
+        expected.job += 1;
+        expected.recalc_full(&b.jobs);
+        b.promote_step(u, 0);
+        b.promote_step(u, PROMO_SWAP - 1);
+        let un = &b.units[u];
+        assert_eq!(un.off.job, expected.job);
+        assert_eq!(un.off.stats, expected.stats, "晋升后按新兵种完全重算");
+        assert_eq!((un.off.max_hp, un.off.max_mp), (expected.max_hp, expected.max_mp), "不叠加原版晋升 +2×HP/MP 成长");
+        assert_eq!((un.job, un.max_hp), (expected.job, un.off.hp_max(&b.items) as i32));
+    }
+
+    #[test]
+    fn merit_exp_recalculates_only_on_level_change_and_clamps_current_values() {
+        let mut jobs = vec![0; 27];
+        jobs[7] = 5;
+        jobs[8] = 2;
+        let mut b = Battle::new(0, Rc::new(jobs), Rc::new(vec![]));
+        b.merit_mode = true;
+        let u = spawn(&mut b, 0, Side::Player, 0, 10, 1, 1);
+        let un = &mut b.units[u];
+        un.off.raw_hp = 100;
+        un.off.raw_mp = 30;
+        un.hp = 10;
+        b.strat_exp(u, 5);
+        assert_eq!(b.units[u].off.max_hp, 200);
+        b.strike_exp.push((u, 85));
+        b.flush_exp(u);
+        assert!(b.run_levelup());
+        let un = &b.units[u];
+        assert_eq!((un.level, un.max_hp, un.hp, un.mp), (11, 155, 1, 52));
+    }
+
+    #[test]
+    fn merit_mode_rejects_ability_fruit_and_recalcs_exp_fruit() {
+        let Some(mut b) = test_battle() else { return };
+        let u = spawn(&mut b, 0, Side::Player, 0, 20, 5, 5);
+        b.merit_mode = true;
+        b.inventory.push((98, 1));
+        assert!(b.tool_refusal(0, u).is_some(), "功勋模式禁止使用能力果实");
+        let before = b.units[u].off.clone();
+        let msg = b.use_tool(0, u);
+        assert!(msg.contains("功勋模式"), "应给出拒绝提示: {msg}");
+        assert_eq!(b.units[u].off.base, before.base, "能力果实不改变基础值");
+        assert_eq!(b.inventory.len(), 1, "被拒绝的果实不消耗");
+
+        b.inventory.clear();
+        b.inventory.push((103, 1));
+        assert!(b.tool_refusal(0, u).is_none(), "经验之果仍可正常使用");
+        let mut expected = b.units[u].off.clone();
+        expected.gain_exp(&b.jobs, 100);
+        expected.recalc_full(&b.jobs);
+        let msg = b.use_tool(0, u);
+        assert!(msg.starts_with("经验+"), "经验之果仍按原版结算: {msg}");
+        let o = &b.units[u].off;
+        assert_eq!(o.level, expected.level);
+        assert_eq!(o.stats, expected.stats, "升级后按当前 base/兵种完全重算");
+        assert_eq!((o.max_hp, o.max_mp), (expected.max_hp, expected.max_mp));
     }
 
     #[test]

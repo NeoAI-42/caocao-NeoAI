@@ -515,6 +515,7 @@ pub fn run_play(data: &Path, out: &Path, route_name: &str, max_ticks: u32) -> bo
     eng.cheat = true; // 既有测试 cheat 模式（EKD5_CHEAT 同语义）
     eng.movies = false;
     eng.entropy = 0;
+    eng.merit_default = std::env::var("EKD5_MERIT").is_ok();
     // 当前测试条件：无开局额外等级；全员正常初始等级/正常升级；使用既有 cheat 测试模式
     eng.test_level_bonus = Vec::new();
     eng.test_player_999 = false;
@@ -686,7 +687,11 @@ pub fn run_play(data: &Path, out: &Path, route_name: &str, max_ticks: u32) -> bo
                     let old_job = o.job;
                     let lv = o.level;
                     o.job += 1;
-                    o.promote_gain(&jobs);
+                    if eng.merit_mode {
+                        o.recalc_full(&jobs);
+                    } else {
+                        o.promote_gain(&jobs);
+                    }
                     let msg = format!("使用印绶 {}（Lv{}）：{} Lv{} 兵种 {}→{}（职业晋升）", item_name(&eng.items, sid), slv, name, lv, old_job, o.job);
                     say(t, &msg, &mut lf);
                     promotions.push(msg);

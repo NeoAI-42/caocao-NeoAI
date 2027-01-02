@@ -9,6 +9,7 @@ pub mod equip;
 pub mod fx;
 pub mod icons;
 pub mod info;
+pub mod merit;
 pub mod observe;
 pub mod quick;
 pub mod reward;
@@ -203,7 +204,7 @@ pub struct Engine<A: Assets> {
     /// DATA.E5[0] 原始资料，物品表
     pub person_data: Rc<Vec<u8>>,
     /// 读取的武将等级（资料加载后应用）
-    pending_offs: Vec<(usize, u8, u8, Option<(u8, u8)>, Option<(u8, u8)>, Option<u8>, [u8; 2], Option<(u8, [u16; 5], u16, u16, Option<[u8; 5]>)>)>,
+    pending_offs: Vec<(usize, u8, u8, Option<(u8, u8)>, Option<(u8, u8)>, Option<u8>, [u8; 2], Option<(u8, [u16; 5], u16, u16, Option<[u8; 5]>)>, Option<([u8; 5], u32, u16, u16)>)>,
     pub items: Rc<Vec<u8>>,
     /// 各章（剧情阶段）商店列表（DATA.E5[2]，36 字节 × 58：u16 武器商主人，u16 道具商主人，武器·防具 16，道具 16，0xFF 无 — 原版 FUN_0041dd5e / FUN_0040e13c）
     pub shops: Rc<Vec<u8>>,
@@ -230,6 +231,20 @@ pub struct Engine<A: Assets> {
     pub hints: u32,
     /// 武将信息窗（原版对话框 166）
     pub info_ui: Option<info::InfoUi>,
+    /// 功勋模式（可选增强）：本存档是否启用
+    pub merit_mode: bool,
+    /// 共享功勋池（未分配）
+    pub merit_pool: u32,
+    /// 已发放功勋的阶段号（同一阶段只发一次）
+    pub merit_claimed: Vec<u32>,
+    /// 本阵“功勋分配”窗口
+    pub merit_ui: Option<merit::MeritUi>,
+    /// 最近一次战后功勋流水（仅显示用，不入存档）
+    pub last_merit_award: Option<merit::MeritAward>,
+    /// Web/CLI 偏好：新游戏是否默认启用功勋模式（不写入存档）
+    pub merit_default: bool,
+    /// 标题确认也可用于启动已恢复的阶段存档（CLI / 测试页）。
+    restored_stage: bool,
     /// Web 要保存的共通记录
     pub common_out: Option<String>,
     pub tutor: Option<tutor::Tutor>,
@@ -394,6 +409,13 @@ impl<A: Assets> Engine<A> {
             book: vec![false; 0x68],
             hints: 0,
             info_ui: None,
+            merit_mode: false,
+            merit_pool: 0,
+            merit_claimed: Vec::new(),
+            merit_ui: None,
+            last_merit_award: None,
+            merit_default: false,
+            restored_stage: false,
             common_out: None,
             tutor: None,
             icons: Rc::new(icons::Icons::default()),
@@ -558,8 +580,8 @@ impl<A: Assets> Engine<A> {
                 _ => return false,
             }
         }
-        let has_eq = self.pending_offs.iter().any(|o| o.3.is_some() || o.4.is_some() || o.5.is_some());
-        for (p, lv, ex, w, ar, ac, ge, grown) in std::mem::take(&mut self.pending_offs) {
+        let has_eq = self.merit_mode || self.pending_offs.iter().any(|o| o.3.is_some() || o.4.is_some() || o.5.is_some());
+        for (p, lv, ex, w, ar, ac, ge, grown, merit) in std::mem::take(&mut self.pending_offs) {
             if let Some(r) = self.person_data.get(p * 32..p * 32 + 32) {
                 let mut o = crate::officer::Officer::from_data(p, r);
                 o.set_level(&self.jobs, lv);
@@ -573,6 +595,12 @@ impl<A: Assets> Engine<A> {
                         o.base = b;
                     }
                 }
+                if let Some((alloc, spent, raw_hp, raw_mp)) = merit {
+                    o.merit_alloc = alloc;
+                    o.merit_spent = spent;
+                    o.raw_hp = raw_hp;
+                    o.raw_mp = raw_mp;
+                }
                 if has_eq {
                     o.weapon = w;
                     o.armor = ar;
@@ -585,8 +613,24 @@ impl<A: Assets> Engine<A> {
         }
         // 轮次继承：读取分歧点存档后，当时存在的武将用结局时的能力·装备，仓库·金钱用结局时的
         if let Some(c) = self.carry_pending.take() {
-            for o in c.officers {
+            // 周目继承是新的一周目：武将保留 base/stats（功勋投入账本已在 Carry 中清零），
+            // 未用功勋池与已领取阶段不继承，模式按新游戏偏好决定。
+            self.merit_mode = self.merit_default;
+            self.merit_pool = 0;
+            self.merit_claimed.clear();
+            self.merit_ui = None;
+            self.last_merit_award = None;
+            self.check_regroup_mode();
+            for o in self.officers.values_mut() {
+                o.clear_merit_ledger();
+            }
+            for mut o in c.officers {
                 if self.roster.contains(&o.person) {
+                    o.clear_merit_ledger();
+                    if let Some(r) = self.person_data.get(o.person * 32..o.person * 32 + 32) {
+                        o.raw_hp = r.get(23).copied().unwrap_or(0) as u16 | (r.get(24).copied().unwrap_or(0) as u16) << 8;
+                        o.raw_mp = r.get(25).copied().unwrap_or(0) as u16;
+                    }
                     self.officers.insert(o.person, o);
                 }
             }
@@ -669,6 +713,9 @@ impl<A: Assets> Engine<A> {
         let r = self.person_data.get(p * 32..p * 32 + 32).map(|r| r.to_vec()).unwrap_or_else(|| vec![0; 32]);
         let mut o = crate::officer::Officer::from_data(p, &r);
         o.enlist(&self.jobs, lv);
+        if self.merit_mode {
+            o.recalc_full(&self.jobs);
+        }
         self.log.push(format!("加入 {} Lv{} 兵种 {}", self.persons.get(p).map(|x| x.name.as_str()).unwrap_or(""), o.level, o.job));
         self.officers.insert(p, o);
         self.roster.push(p);
@@ -680,6 +727,13 @@ impl<A: Assets> Engine<A> {
             return;
         }
         let o = self.officer(p);
+        if self.merit_mode && o.merit_spent > 0 {
+            self.merit_pool = self.merit_pool.saturating_add(o.merit_spent);
+            self.log.push(format!("离队返还功勋 +{}", o.merit_spent));
+            if let Some(ui) = &mut self.merit_ui {
+                ui.pending.remove(&p);
+            }
+        }
         self.inventory.extend(o.weapon.into_iter().chain(o.armor).chain(o.acc.map(|id| (id, 1))));
         self.log.push(format!("离队 {}", self.persons.get(p).map(|x| x.name.as_str()).unwrap_or("")));
         self.officers.remove(&p);
@@ -797,6 +851,8 @@ impl<A: Assets> Engine<A> {
 
     /// 读取存档后直接进入游戏（跳过标题按确认；等价于标题画面按确认后的状态）
     pub fn start_loaded(&mut self) {
+        // 已在这里真正开始游戏；之后的标题确认不能再把它当作“恢复档启动”而跳过新游戏重置。
+        self.restored_stage = false;
         // 中途存档：quick_restore 已放好 quick，进入剧情驱动后由 apply_quick 接管。
         // 阶段存档（字符串快照）：restore 只恢复状态，同样需要从标题直接切到阶段脚本（等价标题按确认）。
         if self.quick.is_some() || matches!(self.scene, Scene::Boot | Scene::Title { .. }) {
@@ -841,6 +897,16 @@ impl<A: Assets> Engine<A> {
                     self.scene = Scene::Story(Box::default());
                     self.vm = None;
                     self.screen.level = 16;
+                    // 新游戏：按宿主偏好决定是否启用功勋模式，并清空上一周目的功勋状态
+                    if !std::mem::take(&mut self.restored_stage) && self.quick.is_none() {
+                        self.merit_mode = self.merit_default;
+                        self.merit_pool = 0;
+                        self.merit_claimed.clear();
+                        self.merit_ui = None;
+                        self.last_merit_award = None;
+                    }
+                    // 新游戏/恢复档后，来自另一模式的外部落档不能用于本局重整。
+                    self.check_regroup_mode();
                 }
             }
             Scene::End { t } => {
@@ -975,6 +1041,10 @@ impl<A: Assets> Engine<A> {
                         }
                     }
                 }
+                if self.merit_ui.is_some() {
+                    self.update_merit();
+                    return;
+                }
                 if self.info_ui.is_some() {
                     self.update_info();
                     return;
@@ -1097,6 +1167,7 @@ impl<A: Assets> Engine<A> {
                             None => self.saved = Some((self.flags.clone(), self.roster.clone(), self.officers.clone(), self.inventory.clone(), self.gold)),
                         }
                         let mut b = battle::Battle::new((n / 2) as usize, self.jobs.clone(), self.terrain_tab.clone());
+                        b.merit_mode = self.merit_mode;
                         if let Some(r) = self.fresh_seed() {
                             b.rng = r;
                         }
@@ -1335,9 +1406,7 @@ impl<A: Assets> Engine<A> {
             }
             Wait::Choice => {
                 if let Some(c) = st.choose(&inp) {
-                    self.choice = c;
-                    st.choices.clear();
-                    self.wait = Wait::None;
+                    self.finish_choice(c);
                 }
             }
             Wait::TicksSkip(n) => {
@@ -1471,6 +1540,9 @@ impl<A: Assets> Engine<A> {
         }
         if let Some(n) = self.jump_stage.take() {
             if matches!(self.scene, Scene::Battle(_)) {
+                if self.stage % 2 == 1 && !self.flag(1) {
+                    self.award_merit_for_battle();
+                }
                 self.commit_battle();
             }
             self.camp = None;
@@ -1566,6 +1638,9 @@ impl<A: Assets> Engine<A> {
                 self.log.push("战斗失败 — 重来".into());
                 self.game_over();
             } else {
+                if self.stage % 2 == 1 {
+                    self.award_merit_for_battle();
+                }
                 self.commit_battle();
                 self.stage += 1;
                 self.saved = None;
@@ -2099,21 +2174,34 @@ impl<A: Assets> Engine<A> {
                     let jobs = self.jobs.clone();
                     let items = self.items.clone();
                     let in_roster = self.roster.contains(&pid);
+                    let merit = self.merit_mode && in_roster;
                     if in_roster || self.officers.contains_key(&pid) {
                         let mut o = self.officer(pid);
+                        let old_level = o.level;
                         o.level_up(&jobs, n);
+                        if merit && o.level != old_level {
+                            o.recalc_full(&jobs);
+                        }
                         self.officers.insert(pid, o);
                     }
                     if let Some(b) = self.battle() {
                         if let Some(u) = b.unit_of(pid) {
                             let un = &mut b.units[u];
                             let full = un.hp == un.max_hp;
+                            let old_level = un.off.level;
                             un.off.level_up(&jobs, n);
+                            let recalc = merit && un.side == battle::Side::Player && un.off.level != old_level;
+                            if recalc {
+                                un.off.recalc_full(&jobs);
+                            }
                             un.level = un.off.level as i32;
                             un.max_hp = un.off.hp_max(&items) as i32;
                             if full {
                                 un.hp = un.max_hp;
                                 un.mp = un.off.mp_max(&items) as i32;
+                            } else if recalc {
+                                un.hp = un.hp.min(un.max_hp);
+                                un.mp = un.mp.min(un.off.mp_max(&items) as i32);
                             }
                         }
                     }
@@ -2290,7 +2378,11 @@ impl<A: Assets> Engine<A> {
                 // 结局（原版 FUN_00417cc6：将结局编号记入 SVCMN.E5S → END.AVI → 标题）
                 self.log.push(format!("结局 {}", a(0)));
                 // 继承用：结局时武将·仓库·金钱（与分歧点存档合并，保留另一路线培养的状态）
-                let c = Carry { officers: self.roster.iter().filter_map(|p| self.officers.get(p).cloned()).collect(), inventory: self.inventory.clone(), gold: self.gold };
+                let officers = self.roster.iter().filter_map(|p| self.officers.get(p).cloned()).map(|mut o| {
+                    o.clear_merit_data();
+                    o
+                }).collect();
+                let c = Carry { officers, inventory: self.inventory.clone(), gold: self.gold };
                 self.carry_out = serde_json::to_string(&c).ok();
                 if (0..3).contains(&a(0)) {
                     self.endings |= 1 << a(0);
@@ -3562,6 +3654,7 @@ impl<A: Assets> Engine<A> {
                 if t > 60 {
                     self.log.push(format!("战斗 {}", if won { "胜利" } else { "失败 — 重来" }));
                     if won {
+                        self.award_merit_for_battle();
                         self.commit_battle();
                         self.stage += 1;
                         self.saved = None;
@@ -3778,7 +3871,7 @@ impl<A: Assets> Engine<A> {
     /// 当前生效的逻辑画面尺寸：战场（无固定 640×480 弹窗时）按窗口扩展，其余为 640×480
     fn active_view(&self) -> (i32, i32) {
         if let Scene::Battle(b) = &self.scene {
-            if self.sortie_ui.is_none() && self.info_ui.is_none() && self.equip_ui.is_none() {
+            if self.sortie_ui.is_none() && self.info_ui.is_none() && self.equip_ui.is_none() && self.merit_ui.is_none() {
                 let (vw, vh) = self.viewport;
                 // 视口不超过地图本身（按比例缩小），避免小地图在大窗口里出现大片黑边
                 let (mw, mh) = (b.cols * battle::CELL, b.rows * battle::CELL);
@@ -3857,6 +3950,7 @@ impl<A: Assets> Engine<A> {
         self.render_equip();
         self.render_sortie();
         self.render_info();
+        self.render_merit();
         let scr = &mut self.screen;
         if let Some(e) = &self.error {
             if let Some(f) = &self.font {
@@ -3875,7 +3969,7 @@ impl<A: Assets> Engine<A> {
                 | camp::CampView::Items(..) | camp::CampView::Missed(..))
         });
         if matches!(self.scene, Scene::Story(_)) && self.info_ui.is_none() && self.equip_ui.is_none()
-            && self.sortie_ui.is_none() && !full_camp && self.error.is_none()
+            && self.sortie_ui.is_none() && self.merit_ui.is_none() && !full_camp && self.error.is_none()
         {
             40
         } else {
@@ -3885,7 +3979,7 @@ impl<A: Assets> Engine<A> {
 
     /// 触摸拖动时按指针事件即时平移战场相机（不等逻辑 tick）
     pub fn drag_update(&mut self, mx: i32, my: i32) -> bool {
-        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() {
+        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.merit_ui.is_some() {
             return false;
         }
         if let Scene::Battle(b) = &mut self.scene { b.drag_pan(mx, my) } else { false }
@@ -3893,7 +3987,7 @@ impl<A: Assets> Engine<A> {
 
     /// 新一次按下：重置拖动起点（避免 pointermove 使用上一手势的旧 drag）。
     pub fn drag_begin(&mut self, mx: i32, my: i32) {
-        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() {
+        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.merit_ui.is_some() {
             return;
         }
         if let Scene::Battle(b) = &mut self.scene { b.drag_begin(mx, my); }
@@ -3903,12 +3997,13 @@ impl<A: Assets> Engine<A> {
     pub fn snapshot(&self) -> String {
         let flags: Vec<String> = self.flags.iter().enumerate().filter(|(_, &f)| f).map(|(i, _)| i.to_string()).collect();
         let roster: Vec<String> = self.roster.iter().map(|r| r.to_string()).collect();
+        let merit_mode = self.merit_mode;
         let offs: Vec<String> = self
             .officers
             .values()
             .map(|o| {
                 let it = |x: Option<(u8, u8)>| x.map_or("255.0".into(), |(i, l)| format!("{i}.{l}"));
-                format!(
+                let basic = format!(
                     "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
                     o.person,
                     o.level,
@@ -3923,7 +4018,18 @@ impl<A: Assets> Engine<A> {
                     o.max_hp,
                     o.max_mp,
                     o.base.map(|v| v.to_string()).join(".")
-                )
+                );
+                if merit_mode {
+                    format!(
+                        "{basic}:{}:{}:{}:{}",
+                        o.merit_alloc.map(|v| v.to_string()).join("."),
+                        o.merit_spent,
+                        o.raw_hp,
+                        o.raw_mp
+                    )
+                } else {
+                    basic
+                }
             })
             .collect();
         let inv: Vec<String> = self.inventory.iter().map(|(i, l)| format!("{i}.{l}")).collect();
@@ -3932,7 +4038,11 @@ impl<A: Assets> Engine<A> {
         let ids = |v: &[usize]| v.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(".");
         let chosen = self.sortie_chosen.as_deref().filter(|c| !c.is_empty()).map_or("-".into(), ids);
         let rule = self.last_camp_rule.as_ref().map_or("-".into(), |r| format!("{}/{}/{}", r.max, ids(&r.forced), ids(&r.excluded)));
-        format!("3;{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}", self.stage, flags.join(","), roster.join(","), offs.join(","), self.gold, inv.join(","), self.fame, self.face_state, self.chapter, spr.join(","), chosen, rule, self.sortie_max, self.carry as u8, self.hard as u8)
+        if merit_mode {
+            format!("4;{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}", self.stage, flags.join(","), roster.join(","), offs.join(","), self.gold, inv.join(","), self.fame, self.face_state, self.chapter, spr.join(","), chosen, rule, self.sortie_max, self.carry as u8, self.hard as u8, self.merit_mode as u8, self.merit_pool, self.merit_claimed.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","))
+        } else {
+            format!("3;{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}", self.stage, flags.join(","), roster.join(","), offs.join(","), self.gold, inv.join(","), self.fame, self.face_state, self.chapter, spr.join(","), chosen, rule, self.sortie_max, self.carry as u8, self.hard as u8)
+        }
     }
 
     /// 读取（从标题画面开始则从该阶段起）
@@ -3942,7 +4052,7 @@ impl<A: Assets> Engine<A> {
             return self.quick_restore(s);
         }
         let f: Vec<&str> = s.split(';').collect();
-        if f.len() < 4 || !matches!(f[0], "1" | "2" | "3") {
+        if f.len() < 4 || !matches!(f[0], "1" | "2" | "3" | "4") {
             return false;
         }
         let Ok(stage) = f[1].parse() else { return false };
@@ -3967,12 +4077,19 @@ impl<A: Assets> Engine<A> {
                         .and_then(|b| b.try_into().ok());
                     Some((v.get(8)?.parse().ok()?, st.try_into().ok()?, v.get(10)?.parse().ok()?, v.get(11)?.parse().ok()?, base))
                 };
+                let merit = (|| -> Option<([u8; 5], u32, u16, u16)> {
+                    if f[0] != "4" || f.get(16) != Some(&"1") {
+                        return None;
+                    }
+                    let alloc: [u8; 5] = v.get(13)?.split('.').map(|x| x.parse().ok()).collect::<Option<Vec<u8>>>()?.try_into().ok()?;
+                    Some((alloc, v.get(14)?.parse().ok()?, v.get(15)?.parse().ok()?, v.get(16)?.parse().ok()?))
+                })();
                 let eq = |i: usize| -> Option<(u8, u8)> {
                     let (a, b) = v.get(i)?.split_once('.')?;
                     let a: u8 = a.parse().ok()?;
                     (a != 255).then_some((a, b.parse().ok()?))
                 };
-                Some((n(0)? as usize, n(1)? as u8, n(2)? as u8, eq(3), eq(4), n(5).filter(|&x| x != 255).map(|x| x as u8), [n(6).unwrap_or(0) as u8, n(7).unwrap_or(0) as u8], grown(&v)))
+                Some((n(0)? as usize, n(1)? as u8, n(2)? as u8, eq(3), eq(4), n(5).filter(|&x| x != 255).map(|x| x as u8), [n(6).unwrap_or(0) as u8, n(7).unwrap_or(0) as u8], grown(&v), merit))
             }).collect()
         });
         self.gold = f.get(5).and_then(|g| g.parse().ok()).unwrap_or(0);
@@ -4000,6 +4117,17 @@ impl<A: Assets> Engine<A> {
         self.sortie_max = f.get(13).and_then(|g| g.parse().ok()).unwrap_or(1);
         self.carry = f.get(14) == Some(&"1");
         self.hard = f.get(15) == Some(&"1");
+        self.merit_mode = f[0] == "4" && f.get(16) == Some(&"1");
+        self.merit_pool = if self.merit_mode { f.get(17).and_then(|x| x.parse().ok()).unwrap_or(0) } else { 0 };
+        self.merit_claimed = if self.merit_mode {
+            f.get(18).map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.merit_ui = None;
+        self.last_merit_award = None;
+        self.restored_stage = true;
+        self.check_regroup_mode();
         true
     }
 
@@ -4099,6 +4227,7 @@ impl<A: Assets> Engine<A> {
     /// 单挑结束（原版 FUN_0044ba60）：清除，并显示获胜的右侧我军武将经验窗（FUN_00452964）与升级（FUN_00408d42）
     fn end_duel(&mut self) {
         let jobs = self.jobs.clone();
+        let merit = self.merit_mode;
         let Some(b) = self.battle() else { return };
         let Some(d) = b.duel.take() else { return };
         b.ui.speaker_y = None;
@@ -4108,7 +4237,7 @@ impl<A: Assets> Engine<A> {
             if let Some(u) = b.unit_of(p) {
                 let un = &mut b.units[u];
                 let (ex, lv) = (un.off.exp.min(100) as i32, un.off.level);
-                un.off.gain_exp(&jobs, d.exp as u32);
+                un.off.gain_exp_with_merit(&jobs, d.exp as u32, merit);
                 let to = if un.off.level > lv || un.off.exp == 0xFF { 100 } else { un.off.exp as i32 };
                 let (hp, mp) = (un.hp, un.mp);
                 b.dmg_win = Some(b.make_dmg_win(u, (hp, hp), (mp, mp), (ex, to)));
@@ -4133,6 +4262,9 @@ impl<A: Assets> Engine<A> {
 
     /// 打开战斗菜单（Web 按钮）
     pub fn open_menu(&mut self) {
+        if self.merit_ui.is_some() {
+            return;
+        }
         if self.camp.is_some() {
             self.camp_menu = true;
         } else if let Scene::Battle(b) = &mut self.scene {
@@ -4142,6 +4274,9 @@ impl<A: Assets> Engine<A> {
 
     /// 右侧栏“菜单”当前是否真的可用（避免剧情/过场/动画中按了没反应）
     pub fn can_open_menu(&self) -> bool {
+        if self.merit_ui.is_some() {
+            return false;
+        }
         if self.error.is_some() || self.wait != Wait::None || self.vm.as_ref().is_some_and(|v| v.running) {
             return false;
         }
@@ -4176,7 +4311,7 @@ impl<A: Assets> Engine<A> {
         if self.error.is_some() {
             return false;
         }
-        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.camp.is_some() {
+        if self.info_ui.is_some() || self.equip_ui.is_some() || self.sortie_ui.is_some() || self.merit_ui.is_some() || self.camp.is_some() {
             return true;
         }
         matches!(&self.scene, Scene::Battle(b) if b.started && !matches!(b.phase, battle::Phase::Over { .. }))
@@ -4196,12 +4331,23 @@ impl<A: Assets> Engine<A> {
         if self.wait != Wait::Choice {
             return false;
         }
+        self.finish_choice(n);
+        true
+    }
+
+    fn finish_choice(&mut self, n: i32) {
         self.choice = n;
+        if self.merit_mode {
+            if let Some(b) = self.battle() {
+                if b.ui.choices.get(n.wrapping_sub(1) as usize).is_some_and(|s| s.contains("撤退")) {
+                    b.merit_withdrew = true;
+                }
+            }
+        }
         if let Some(st) = self.ui() {
             st.choices.clear();
         }
         self.wait = Wait::None;
-        true
     }
 
     /// 是否在等待翻过台词·字幕（用于快进）

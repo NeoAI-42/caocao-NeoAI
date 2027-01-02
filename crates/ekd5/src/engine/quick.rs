@@ -44,6 +44,18 @@ pub struct BattleSave {
     pub level_bias: i32,
     #[serde(default)]
     pub weather: (u8, u8),
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merit_withdrew: bool,
+}
+
+/// 功勋模式的中途存档状态（QuickSave 的 merit 字段）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct MeritSave {
+    pub enabled: bool,
+    #[serde(default)]
+    pub pool: u32,
+    #[serde(default)]
+    pub claimed: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -85,6 +97,9 @@ pub struct QuickSave {
     /// 同意宝藏解锁的轮次（敌方等级 +3）
     #[serde(default)]
     pub hard: bool,
+    /// 功勋模式状态（关闭时不写，保持旧存档字节不变）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merit: Option<MeritSave>,
 }
 
 fn on(flags: &[bool]) -> Vec<usize> {
@@ -95,6 +110,9 @@ impl<A: Assets> Engine<A> {
     /// 现在能否中途存档
     pub fn can_quick_save(&self) -> bool {
         if self.error.is_some() || self.tutor.is_some() || self.wait != Wait::None {
+            return false;
+        }
+        if self.merit_ui.is_some() {
             return false;
         }
         if let Some(c) = &self.camp {
@@ -148,10 +166,11 @@ impl<A: Assets> Engine<A> {
                 lose_target: b.lose_target,
                 level_bias: b.level_bias,
                 weather: (b.weather_kind, b.weather_pos),
+                merit_withdrew: b.merit_withdrew,
             }),
             _ => None,
         };
-        let q = QuickSave {
+        let mut q = QuickSave {
             v: 1,
             stage: self.stage,
             flags: on(&self.flags),
@@ -182,8 +201,24 @@ impl<A: Assets> Engine<A> {
             camp_snap: if battle.is_some() { self.camp_snap.clone() } else { None },
             carry: self.carry,
             hard: self.hard,
+            merit: self.merit_mode.then(|| MeritSave { enabled: true, pool: self.merit_pool, claimed: self.merit_claimed.clone() }),
             battle,
         };
+        if !self.merit_mode {
+            for o in &mut q.officers {
+                o.clear_merit_data();
+            }
+            if let Some((_, _, officers, _, _)) = &mut q.saved {
+                for o in officers {
+                    o.clear_merit_data();
+                }
+            }
+            if let Some(b) = &mut q.battle {
+                for u in &mut b.units {
+                    u.off.clear_merit_data();
+                }
+            }
+        }
         serde_json::to_string(&q).ok()
     }
 
@@ -196,6 +231,17 @@ impl<A: Assets> Engine<A> {
         if let Ok(q) = serde_json::from_str::<QuickSave>(s) {
             if q.camp_section.is_some() && q.battle.is_none() {
                 self.camp_snap = Some((q.stage, s.to_string()));
+            }
+        }
+    }
+
+    /// 外部自动存档可能来自同一关的另一种模式，不能用于本局重整。
+    pub(super) fn check_regroup_mode(&mut self) {
+        if let Some((_, raw)) = &self.camp_snap {
+            let enabled = serde_json::from_str::<QuickSave>(raw).ok()
+                .is_some_and(|q| q.merit.is_some_and(|m| m.enabled));
+            if enabled != self.merit_mode {
+                self.camp_snap = None;
             }
         }
     }
@@ -241,6 +287,19 @@ impl<A: Assets> Engine<A> {
         }
         self.carry = q.carry;
         self.hard = q.hard;
+        if let Some(m) = &q.merit {
+            self.merit_mode = m.enabled;
+            self.merit_pool = m.pool;
+            self.merit_claimed = m.claimed.clone();
+        } else {
+            self.merit_mode = false;
+            self.merit_pool = 0;
+            self.merit_claimed.clear();
+        }
+        self.merit_ui = None;
+        self.restored_stage = false;
+        self.check_regroup_mode();
+        self.last_merit_award = None;
         self.quick = Some(q);
         true
     }
@@ -254,6 +313,8 @@ impl<A: Assets> Engine<A> {
         }
         if let Some(bs) = q.battle {
             let mut b = Battle::new(bs.map_no, self.jobs.clone(), self.terrain_tab.clone());
+            b.merit_mode = self.merit_mode;
+            b.merit_withdrew = bs.merit_withdrew;
             b.cheat = self.cheat;
             b.test_hold_ai = self.test_hold_ai;
             b.test_wait_until_turn = self.test_wait_until_turn;
@@ -373,5 +434,34 @@ mod tests {
         assert!(!q.officers[0].test_999);
         assert_eq!(q.officers[0].hp_max(&[]), 120);
         assert_eq!(q.officers[0].mp_max(&[]), 20);
+    }
+
+    #[test]
+    fn merit_quicksave_roundtrips_and_legacy_stays_off() {
+        use super::super::assets::DirAssets;
+        let old = r#"{"v":1,"stage":2,"flags":[300],"roster":[6],"officers":[{"person":6,"job":12,"level":3,"exp":0,"stats":[58,46,37,39,48],"base":[46,40,31,33,39],"max_hp":120,"max_mp":20,"weapon":null,"armor":null,"acc":null,"gear_exp":[0,0]}],"gold":100,"inventory":[],"fame":0,"face_state":0,"chapter":0,"sprite_over":[],"music":null,"mcall":null,"saved":null,"sortie_rule":null,"sortie_chosen":null,"camp_rule":null,"camp_section":1,"battle":null}"#;
+        let mut q: QuickSave = serde_json::from_str(old).unwrap();
+        assert!(q.merit.is_none());
+        q.merit = Some(MeritSave { enabled: true, pool: 4321, claimed: vec![3, 5] });
+        q.officers[0].merit_alloc = [1, 0, 0, 0, 0];
+        q.officers[0].merit_spent = 300;
+        q.officers[0].raw_hp = 120;
+        q.officers[0].raw_mp = 20;
+        let js = serde_json::to_string(&q).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let mut e = Engine::new(DirAssets::new(path.clone()));
+        assert!(e.quick_restore(&js));
+        assert!(e.merit_mode);
+        assert_eq!(e.merit_pool, 4321);
+        assert_eq!(e.merit_claimed, vec![3, 5]);
+        let o = &e.officers[&6];
+        assert_eq!(o.merit_alloc, [1, 0, 0, 0, 0]);
+        assert_eq!(o.merit_spent, 300);
+        assert_eq!((o.raw_hp, o.raw_mp), (120, 20));
+        let mut e2 = Engine::new(DirAssets::new(path));
+        assert!(e2.quick_restore(old));
+        assert!(!e2.merit_mode);
+        assert_eq!(e2.merit_pool, 0);
+        assert!(e2.merit_claimed.is_empty());
     }
 }

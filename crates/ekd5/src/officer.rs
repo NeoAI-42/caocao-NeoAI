@@ -25,6 +25,25 @@ pub struct Officer {
     /// 测试外挂：HP/MP 上限固定 999（仅自动通关测试设置，正常流程恒为 false）
     #[serde(default)]
     pub test_999: bool,
+    /// 功勋模式：各项已投入的内部能力点（用于显示与重置）
+    #[serde(default, skip_serializing_if = "no_allocation")]
+    pub merit_alloc: [u8; 5],
+    /// 功勋模式：这些投入实际支付的功勋（用于精确返还）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub merit_spent: u32,
+    /// DATA 中的人物原始 HP / MP 上限（完全重算用；旧存档缺省 0，仅功勋模式会使用）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub raw_hp: u16,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub raw_mp: u16,
+}
+
+fn no_allocation(points: &[u8; 5]) -> bool {
+    *points == [0; 5]
+}
+
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// 物品能力种类（原作 FUN_00406bba）：0 攻击 1 防御 2 精神 3 爆发 4 士气 5 HP 6 MP 7 移动 8 其他
@@ -118,6 +137,8 @@ impl Officer {
         let g = |i: usize| r.get(i).copied().unwrap_or(0);
         let item = |v: u8| if v == 0xFF { None } else { Some((v, 1)) };
         let base = [g(18), g(19), g(20), g(21), g(22)];
+        let raw_hp = g(23) as u16 | (g(24) as u16) << 8;
+        let raw_mp = g(25) as u16;
         Officer {
             person,
             job: g(26),
@@ -125,13 +146,17 @@ impl Officer {
             exp: g(28).min(99),
             stats: base.map(|v| v as u16),
             base,
-            max_hp: (g(23) as u16 | (g(24) as u16) << 8).min(500),
-            max_mp: (g(25) as u16).min(250),
+            max_hp: raw_hp.min(500),
+            max_mp: raw_mp.min(250),
             weapon: item(g(29)),
             armor: item(g(30)),
             acc: if g(31) == 0xFF { None } else { Some(g(31)) },
             gear_exp: [0; 2],
             test_999: false,
+            merit_alloc: [0; 5],
+            merit_spent: 0,
+            raw_hp,
+            raw_mp,
         }
     }
 
@@ -154,8 +179,10 @@ impl Officer {
                 let g = (jt(i) + Self::base_grade(self.base[i])) >> 1;
                 self.stats[i] = (self.stats[i] + g).min(255);
             }
-            self.max_hp = (self.max_hp + jt(5)).min(500);
-            self.max_mp = (self.max_mp + jt(6)).min(250);
+            if !self.test_999 {
+                self.max_hp = (self.max_hp + jt(5)).min(500);
+                self.max_mp = (self.max_mp + jt(6)).min(250);
+            }
         }
         self.level += n;
     }
@@ -165,6 +192,40 @@ impl Officer {
         if target > self.level {
             self.level_up(jobs, target - self.level);
         }
+    }
+
+    /// 功勋模式完全重算：当前基础能力 / 等级 / 当前兵种代入原版成长公式，
+    /// 五项能力与 HP·MP 上限全部替换（可升可降，不保留原值），见设计文档 §2.3。
+    /// 注意：加入路径 enlist 从等级 0 起累计 lv 次成长，所以这里用 level（L）而不是 L−1。
+    pub fn recalc_full(&mut self, jobs: &[u8]) {
+        let jt = |i: usize| jobs.get(self.job as usize * 27 + 2 + i).copied().unwrap_or(0) as u16;
+        for i in 0..5 {
+            let g = (jt(i) + Self::base_grade(self.base[i])) >> 1;
+            self.stats[i] = (self.base[i] as u16 + self.level as u16 * g).min(255);
+        }
+        if !self.test_999 {
+            self.max_hp = self.raw_hp.saturating_add(self.level as u16 * jt(5)).min(500);
+            self.max_mp = self.raw_mp.saturating_add(self.level as u16 * jt(6)).min(250);
+        }
+    }
+
+    pub(crate) fn clear_merit_ledger(&mut self) {
+        self.merit_alloc = [0; 5];
+        self.merit_spent = 0;
+    }
+
+    pub(crate) fn clear_merit_data(&mut self) {
+        self.clear_merit_ledger();
+        self.raw_hp = 0;
+        self.raw_mp = 0;
+    }
+
+    pub(crate) fn gain_exp_with_merit(&mut self, jobs: &[u8], e: u32, merit: bool) -> u8 {
+        let ups = self.gain_exp(jobs, e);
+        if merit && ups > 0 {
+            self.recalc_full(jobs);
+        }
+        ups
     }
 
     /// 装备修正（原作 FUN_00407ffe）：武器·防具·辅助各自 item_bonus 之和
@@ -464,6 +525,101 @@ mod tests {
         assert!(!o.test_999);
         assert_eq!(o.hp_max(&[]), 120);
         assert_eq!(o.mp_max(&[]), 20);
+        assert_eq!(o.merit_alloc, [0; 5]);
+        assert_eq!(o.merit_spent, 0);
+        assert_eq!(o.raw_hp, 0);
+        assert_eq!(o.raw_mp, 0);
+    }
+
+    #[test]
+    fn base_grade_thresholds_and_from_data_raw_caps() {
+        for (v, g) in [(0, 1), (24, 1), (25, 2), (34, 2), (35, 3), (44, 3), (45, 4), (50, 4)] {
+            assert_eq!(Officer::base_grade(v), g, "base_grade({v})");
+        }
+        let mut r = vec![0u8; 32];
+        r[18..23].copy_from_slice(&[24, 25, 34, 35, 44]);
+        r[23] = 0x58;
+        r[24] = 0x02; // 600
+        r[25] = 255;
+        r[26] = 0;
+        r[27] = 1;
+        r[29] = 255;
+        r[30] = 255;
+        r[31] = 255;
+        let o = Officer::from_data(0, &r);
+        assert_eq!(o.base, [24, 25, 34, 35, 44]);
+        assert_eq!((o.raw_hp, o.max_hp), (600, 500));
+        assert_eq!((o.raw_mp, o.max_mp), (255, 250));
+    }
+
+    #[test]
+    fn gain_exp_with_merit_only_recalculates_when_level_changes() {
+        let mut jobs = vec![0u8; 27];
+        for i in 0..5 {
+            jobs[2 + i] = 4;
+        }
+        jobs[7] = 5;
+        jobs[8] = 2;
+        let mut o = Officer {
+            person: 0, job: 0, level: 10, exp: 0,
+            stats: [200; 5], base: [45; 5], max_hp: 400, max_mp: 200,
+            weapon: None, armor: None, acc: None, gear_exp: [0; 2], test_999: false,
+            merit_alloc: [0; 5], merit_spent: 0, raw_hp: 100, raw_mp: 30,
+        };
+        assert_eq!(o.gain_exp_with_merit(&jobs, 50, true), 0);
+        assert_eq!(o.stats, [200; 5], "经验未满 100 时不重算");
+        assert_eq!(o.level, 10);
+        assert_eq!(o.gain_exp_with_merit(&jobs, 50, true), 1);
+        assert_eq!(o.stats, [89; 5], "升级后 base45 + 11 × 4 = 89");
+        assert_eq!((o.max_hp, o.max_mp), (155, 52));
+        o.level = 50;
+        o.stats = [200; 5];
+        assert_eq!(o.gain_exp_with_merit(&jobs, 100, true), 0);
+        assert_eq!(o.stats, [200; 5], "满级不再触发重算");
+    }
+
+    #[test]
+    fn recalc_full_uses_current_job_level_and_raw_hp_mp() {
+        // job0: 五维成长档 4 / HP 5 / MP 2；job1: 五维成长档 3 / HP 2 / MP 1
+        let mut jobs = vec![0u8; 54];
+        for i in 0..5 {
+            jobs[2 + i] = 4;
+            jobs[27 + 2 + i] = 3;
+        }
+        jobs[7] = 5;
+        jobs[8] = 2;
+        jobs[27 + 7] = 2;
+        jobs[27 + 8] = 1;
+        let mut o = Officer {
+            person: 0, job: 0, level: 10, exp: 0,
+            stats: [200; 5], base: [45; 5], max_hp: 400, max_mp: 200,
+            weapon: None, armor: None, acc: None, gear_exp: [0; 2], test_999: false,
+            merit_alloc: [0; 5], merit_spent: 0, raw_hp: 100, raw_mp: 30,
+        };
+        o.recalc_full(&jobs);
+        assert_eq!(o.stats, [85; 5], "base45(档4)+job档4 => 成长4，Lv10 累加40；旧 stats 被完全替换");
+        assert_eq!((o.max_hp, o.max_mp), (150, 50));
+        o.job = 1;
+        o.recalc_full(&jobs);
+        assert_eq!(o.stats, [75; 5], "当前兵种 job1 档3 => (3+4)/2=3");
+        assert_eq!((o.max_hp, o.max_mp), (120, 40));
+        o.level = 50;
+        o.base = [50; 5];
+        o.raw_hp = 1000;
+        o.raw_mp = 300;
+        o.job = 0;
+        o.recalc_full(&jobs);
+        assert_eq!(o.stats, [250; 5]);
+        assert_eq!((o.max_hp, o.max_mp), (500, 250), "上限截断");
+        o.raw_hp = u16::MAX;
+        o.raw_mp = u16::MAX;
+        o.recalc_full(&jobs);
+        assert_eq!((o.max_hp, o.max_mp), (500, 250));
+        o.test_999 = true;
+        o.max_hp = 999;
+        o.max_mp = 999;
+        o.recalc_full(&jobs);
+        assert_eq!((o.max_hp, o.max_mp), (999, 999));
     }
 
     #[test]
