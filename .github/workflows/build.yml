@@ -255,14 +255,6 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: shell/package-lock.json
-      - name: Select Xcode 16.3
-        run: |
-          set -e
-          # Xcode 16.4 + iOS 18.5 模拟器自带 WKWebView 崩溃（libswiftWebKit.dylib 缺失），改用镜像里的 Xcode 16.3 + iOS 18.4 模拟器
-          test -d /Applications/Xcode_16.3.app
-          sudo xcode-select -s /Applications/Xcode_16.3.app/Contents/Developer
-          xcodebuild -version
-          xcrun simctl list runtimes
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --target aarch64-apple-ios --target aarch64-apple-ios-sim --target x86_64-apple-ios
@@ -335,6 +327,7 @@ jobs:
             -scheme ekd5-app_iOS -configuration debug -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath src-tauri/gen/apple/build \
+            IPHONEOS_DEPLOYMENT_TARGET=18.4 \
             ARCHS=x86_64 build
       - name: Simulator smoke test and package
         run: |
@@ -346,8 +339,8 @@ jobs:
           echo '--- app bundle ---'
           du -sh "$APP"; ls -la "$APP" | head -20
           /usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities' "$APP/Info.plist" 2>/dev/null || true
-          # Xcode 16.3 对应 iOS 18.4 模拟器；优先选它，避免 iOS 26 runtime 与 Tauri 的兼容问题
-          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; items=[(k,x) for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x.get("name","")]; items.sort(key=lambda kx: (0 if "-18-4" in kx[0] else 1 if "-18-" in kx[0] else 2, kx[0])); print(items[0][1]["udid"] if items else "")')"
+          # 部署目标设为 iOS 18.4 可规避 Xcode 16.4 的 iOS 18.5 模拟器 WKWebView 崩溃（libswiftWebKit.dylib 缺失）；优先选 iOS 18.5 模拟器
+          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; items=[(k,x) for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x.get("name","")]; items.sort(key=lambda kx: (0 if "-18-5" in kx[0] else 1 if "-18-" in kx[0] else 2, kx[0])); print(items[0][1]["udid"] if items else "")')"
           echo "SIM=$UDID"
           [ -n "$UDID" ]
           xcrun simctl list devices | grep -A1 "$UDID" || true
