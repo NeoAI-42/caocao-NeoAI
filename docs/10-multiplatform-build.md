@@ -84,7 +84,7 @@ scripts/platform/
 
 ## 10.4 本地构建
 
-前置：Rust（stable，含 wasm32-unknown-unknown 目标）、Node 22+。桌面端需对应系统工具链：macOS 需 Xcode/Command Line Tools；Windows 需 MSVC Build Tools + WebView2；Android 需 JDK 17 + Android SDK/NDK；iOS 需 macOS + Xcode + CocoaPods。
+前置：Rust（stable，含 wasm32-unknown-unknown 目标）、Node 22+。桌面端需对应系统工具链：macOS 需 Xcode/Command Line Tools；Windows 需 MSVC Build Tools + WebView2；Android 需 JDK 17 + Android SDK/NDK；iOS 需 macOS + 完整 Xcode + CocoaPods + XcodeGen + libimobiledevice（真机构建见 10.9）。
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -96,7 +96,8 @@ cd shell && npm ci
 #[macOS x64] rustup target add x86_64-apple-darwin && npx tauri build --target x86_64-apple-darwin --bundles app
 #[Windows] npx tauri build --bundles nsis
 #[Android] npx tauri android init --ci --skip-targets-install && node scripts/platform/patch-android-signing.mjs && npx tauri android build --debug --apk --target aarch64
-#[iOS] npx tauri ios init --ci --skip-targets-install && npx tauri ios build --debug --target aarch64-sim --no-sign --ci
+#[iOS 真机] sh scripts/platform/ios-device.sh build   # 未签名；签名/安装见 10.9
+#[iOS 模拟器] npx tauri ios init --ci --skip-targets-install && npx tauri ios build --debug --target aarch64-sim --no-sign --ci
 ```
 
 build-web.sh 会创建 web/data 软链，而 stage.mjs 只按白名单复制文件并拒绝软链，确保资料不会被带进外壳产物。
@@ -119,11 +120,11 @@ node scripts/platform/wait-smoke.mjs /tmp/smoke.json 90
 
 本地自动化是主要验证方式：`sh scripts/platform/local-ci.sh` 依次运行 cargo 测试、全流程 AI 通关、WASM 构建、前端白名单组装、浏览器冒烟、打包端到端测试、前两关自动通关、macOS 通用包构建与冒烟；配置好 Android SDK/NDK/JDK 17 时还会构建 APK，产物输出到 `dists/`。
 
-仓库提供 `.github/workflows/build.yml` GitHub Actions 工作流：只对 `main` 分支推送、`v*` 标签推送或手动触发运行核心测试、构建 WASM/Web 与各平台安装包（PR 只跑核心测试），产物上传为 Actions artifact；推送 `v*` 标签时自动创建 GitHub Release 并附带 `SHA256SUMS.txt`。iOS 模拟器包为尽力构建，失败不会阻塞发布。功能分支的测试包在本地用 `sh scripts/platform/local-ci.sh` 构建（见 10.3.1），输出到 `dists/test/`。
+仓库提供 `.github/workflows/build.yml` GitHub Actions 工作流：只对 `main` 分支推送、`v*` 标签推送或手动触发运行核心测试、构建 WASM/Web 与各平台安装包（PR 只跑核心测试），产物上传为 Actions artifact；推送 `v*` 标签时自动创建 GitHub Release 并附带 `SHA256SUMS.txt`。iOS 模拟器包为尽力构建，失败不会阻塞发布；iOS 真机 IPA 在本机用 `scripts/platform/ios-device.sh` 构建（见 10.9）。功能分支的测试包在本地用 `sh scripts/platform/local-ci.sh` 构建（见 10.3.1），输出到 `dists/test/`。
 
 仓库另附 `.gitlab-ci.yml` 作为可选的 GitLab CI 配置（需要可用的 GitLab runner 才能运行），不启用 CI 也能完成全部本地构建与测试。CI 不需要原版资料；真实资料回归可用 `EKD5_IMPORT_ZIP` 与 `EKD5_REQUIRE_DATA=1` 运行。
 
-发布物当前均为未签名：macOS 未签名/未公证（首次需右键打开），Windows 未签名（SmartScreen 提示），Android 为 debug 签名（可侧载），iOS 仅模拟器包。
+发布物中 macOS 未签名/未公证（首次需右键打开），Windows 未签名（SmartScreen 提示），iOS 的 CI 产物仅模拟器包，真机未签名 IPA 由 `scripts/platform/ios-device.sh build` 生成到 `dists/iOS/`（上真机前需 Apple 签名，见 10.9）；Android 为固定证书的 debug 签名（可侧载，从 v1.0.11 起保持同一证书，保证后续版本可直接覆盖更新）。
 
 ### 10.6.1 Windows 优先的远端构建与验证
 
@@ -156,11 +157,11 @@ node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-a
 
 ## 10.7 已知限制 / 待办
 
-- 未配置代码签名与公证；商店上架前需补证书与合规材料。
-- Android/iOS 仅自动验证模拟器冒烟，真机触摸、音频解锁、切后台恢复需人工验收。
+- 桌面端未配置代码签名与公证；商店上架前需补证书与合规材料。iOS 真机需使用自己的 Apple 开发团队签名（免费 Apple ID 的个人团队也可，7 天有效）。
+- Android/iOS 仅自动验证模拟器冒烟，iOS 真机 IPA 已在本机完成未签名构建与包结构校验；真机触摸、音频解锁、切后台恢复需在 iPhone 上人工验收。
 - 资料导入尚无进度条与增量更新；原生端未实现云同步与存档导出/导入（网页端服务器同步仅浏览器可用）。
 - 可选媒体（BGM m4a、过场 mp4）需自行放入资料包；缺失时跳过继续，不会卡死。
-- iOS 构建需要装有完整 Xcode 的 Mac，或使用 .gitlab-ci.yml 里的 macOS runner；当前开发环境没有可用的 Xcode。
+- iOS 真机构建需要装有完整 Xcode 的 Mac；模拟器构建可在 .gitlab-ci.yml 的 macOS runner 或本机进行。
 
 ## 10.8 2026-12-30 验证结果
 
@@ -170,7 +171,7 @@ node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-a
 | macOS x86_64（Intel 真机） | 通用包 x86_64 切片，导入 303 个资料文件，冒烟 | 通过：dataReady=true, nonblank=2150, storeOk=true |
 | Windows x64 真机 | 最新代码在 Windows 上用 MSVC 编译，NSIS 安装包安装、导入资料包、冒烟 | 通过：dataReady=true, nonblank=1966, storeOk=true |
 | Android | 本机 JDK17+SDK/NDK 构建 debug APK（arm64-v8a + x86_64）；本机 Android 14 arm64 模拟器安装启动，冒烟（无资料） | 通过：wasm=true, storeOk=true, frames=60, platform=android |
-| iOS | Tauri iOS 工程与 CI 作业已配置；缺少完整 Xcode | 尚未构建，待具备完整 Xcode 的环境后产出 |
+| iOS | 本机 Xcode 27.3（iOS 27.3 SDK）构建 arm64 未签名真机 IPA；校验 Bundle ID、最低系统 15.0、arm64 架构 | 构建成功：v1.0.12 未签名 IPA 约 5.5MB（`dists/iOS/曹操传原版-高清重置-v1.0.12-iOS-未签名.ipa`）；真机签名/安装待 Apple 开发团队与 iPhone 连接后执行 |
 
 本地产物（`dists/曹操传原版-高清重置-vX.Y.Z/`，不含原版资料）：
 
@@ -185,3 +186,20 @@ node scripts/platform/win-remote.mjs ci        # gate + 全流程通关（play-a
 `local-ci.sh` 生成版本目录骨架和平台/资源包；源码包、`先读我.txt`、`SHA256SUMS.txt` 由 Windows 构建机的发布套件步骤（`sync-release-windows.mjs` 触发的 `kit-release.mjs`）写入同一版本目录（源码放 `游戏源码/`，后两者放根目录），或按旧的本机打包步骤补充。
 
 本地自动化命令：`sh scripts/platform/local-ci.sh`（macOS 上构建/测试/打包；需要本机已安装 Android SDK/NDK 与 JDK17 时一并构建 APK）。Windows 上可直接执行 `cd shell && npx tauri build --bundles nsis` 并用 `--smoke-test` 冒烟。
+
+## 10.9 iOS 真机构建与安装
+
+前置：macOS + 完整 Xcode（先执行 `sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch`）、CocoaPods、XcodeGen、libimobiledevice（`brew install cocoapods xcodegen libimobiledevice`）、Rust `aarch64-apple-ios` 目标（脚本自动补装）、Node 22+。`shell/src-tauri/gen/apple` 不进仓库，首次运行脚本会自动执行 `tauri ios init`。
+
+```sh
+sh scripts/platform/ios-device.sh build            # 未签名 arm64 真机 IPA → dists/iOS/…-iOS-未签名.ipa
+sh scripts/platform/ios-device.sh signed           # 用 Apple 开发团队自动签名 → …-iOS-开发签名.ipa
+sh scripts/platform/ios-device.sh install [UDID]   # 签名构建并安装到已连接的 iPhone
+sh scripts/platform/ios-device.sh device           # 列出已连接的 iOS 设备
+```
+
+- `build` 产出未签名 IPA，用于自签工具（如爱思助手 IPA 签名）或后续手动签名；**不能直接安装到未越狱的 iPhone**。
+- 签名团队优先级：`EKD5_IOS_TEAM` / `APPLE_DEVELOPMENT_TEAM` 环境变量；未设置时从本机 `Apple Development` 签名证书推断。在 Xcode → Settings → Accounts 登录 Apple ID 后即可获得免费个人团队（7 天有效）；付费开发者账号有效期 1 年，并可使用 TestFlight / App Store。
+- iPhone 准备：数据线连接 Mac 并解锁点“信任此电脑”；iOS 16+ 在 设置 → 隐私与安全性 → 开发者模式 开启并重启；首次安装后若提示未受信任的开发者，在 设置 → 通用 → VPN 与设备管理 信任对应开发者证书。
+- 安装依赖 `xcrun devicectl`（Xcode 15+ 自带，macOS 13+），`install` 会从签名构建的 `.xcarchive` 取 `.app` 安装并尝试启动 `com.ekd5.remake`。免费团队签名到期后重新运行 `install` 即可续期。
+- 脚本会解压 IPA 校验 `CFBundleIdentifier=com.ekd5.remake`、版本、最低系统（当前 15.0）和 arm64 可执行文件；签名模式额外校验 `codesign` 的 Authority 存在。

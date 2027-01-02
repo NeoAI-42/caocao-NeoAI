@@ -26,7 +26,7 @@
 
 全平台支持覆盖 Web/PWA、macOS、Windows、Android 和 iOS。
 
-手机和电脑都能用浏览器玩。macOS、Windows 和 Android 也有独立应用。iOS 原生应用尚未构建，可以先用浏览器版。
+手机和电脑都能用浏览器玩。macOS、Windows、Android 和 iOS 也有独立应用（iOS 真机包需用自己的 Apple 开发团队签名后安装，步骤见 [iOS 真机构建与安装](docs/10-multiplatform-build.md#109-ios-真机构建与安装)）。
 
 > **游玩前请自备有权使用的《曹操传》游戏资料。** 仓库和安装包不提供原版游戏程序与资源。
 
@@ -81,13 +81,13 @@ T1–T3b 在打包后的应用上进行黑盒测试。T4 和 T5 使用共用游�
 | macOS | Intel 与 Apple Silicon 通用包 | 两种架构真机均通过原生冒烟测试 |
 | Windows x64 | 桌面安装包 | 真机安装成功，T1–T3b 通过 |
 | Android | debug APK | Android 14 模拟器通过 T1–T3b，仅验证了模拟器 |
-| iOS | 已配置原生构建 | 尚未构建或测试原生应用，可先使用浏览器版 |
+| iOS | arm64 真机 IPA（未签名 / 开发签名） | 已用 Xcode 27.3 构建并无签名 IPA 包结构校验；真机签名安装需 Apple 开发团队与 iPhone，尚未实测 |
 
-macOS 和 Windows 构建未签名，macOS 包尚未公证。Android 调试包使用 debug 签名，发布签名尚未配置。
+macOS 和 Windows 构建未签名，macOS 包尚未公证。Android 调试包使用 debug 签名，发布签名尚未配置。iOS 真机 IPA 默认未签名，需用 Xcode 或自签工具签名（免费 Apple ID 的个人团队也可，7 天有效）。
 
 ### 自动构建与发布
 
-GitHub Actions 会在推送到 `main`、推送 `v*` 标签或手动触发时自动运行测试并构建 Web、macOS arm64/x64 两个架构包、Windows 安装包和 Android APK（iOS 模拟器包为尽力构建），产物可从对应 Actions 运行页面下载。推送 `v*` 标签（例如 `git tag v1.0.0 && git push origin v1.0.0`）还会自动创建 GitHub Release，附带全部构建产物和 `SHA256SUMS.txt`。
+GitHub Actions 会在推送到 `main`、推送 `v*` 标签或手动触发时自动运行测试并构建 Web、macOS arm64/x64 两个架构包、Windows 安装包和 Android APK（iOS 模拟器包为尽力构建），产物可从对应 Actions 运行页面下载；iOS 真机 IPA 用本机 `sh scripts/platform/ios-device.sh build` 构建。推送 `v*` 标签（例如 `git tag v1.0.0 && git push origin v1.0.0`）还会自动创建 GitHub Release，附带全部构建产物和 `SHA256SUMS.txt`。
 
 ### 仓库结构
 
@@ -126,6 +126,6 @@ GitHub Actions 会在推送到 `main`、推送 `v*` 标签或手动触发时自�
 
 **曹操传原版-高清重置** is a remake of the classic tactical RPG *Cao Cao Zhuan* with touch controls, faster battles, multiple save slots and branching endings.
 
-Play in a browser or PWA, or use the macOS, Windows or Android app. The native iOS build is pending. Automated playthroughs cover the story, branches and treasure collection.
+Play in a browser or PWA, or use the macOS, Windows, Android or iOS app. An unsigned iOS device IPA can be built with `sh scripts/platform/ios-device.sh build`; installing it on an iPhone requires signing with your own Apple development team (`sh scripts/platform/ios-device.sh install`). Automated playthroughs cover the story, branches and treasure collection.
 
 You need your own legitimate copy of the original game data. The repository and installers contain no original game assets.
