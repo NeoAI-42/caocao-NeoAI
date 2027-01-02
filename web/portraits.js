@@ -1,4 +1,6 @@
 // 只处理引擎请求的资源。解码画布仅用于读取单个文件的原始 RGBA。
+// 返回的 request() 另外带 pending() / whenIdle()：调用方可在高清头像加载完成前先不展示原版回退帧，
+// 避免先出现低清旧头像、再跳到高清头像的闪烁。
 window.loadPortraits = function (host, wasm) {
   let manifest;
   let busy = false;
@@ -6,6 +8,7 @@ window.loadPortraits = function (host, wasm) {
   let suspended = false;
   const queue = [];
   const interrupted = new Set();
+  const idleWaiters = [];
 
   async function catalog(signal) {
     const bytes = await host.readAsset("hd/manifest.json", signal);
@@ -45,6 +48,11 @@ window.loadPortraits = function (host, wasm) {
     }
   }
 
+  function settle() {
+    if (busy || queue.length) return;
+    while (idleWaiters.length) idleWaiters.shift()();
+  }
+
   async function pump() {
     if (busy || !queue.length || suspended || document.hidden) return;
     busy = true;
@@ -80,6 +88,7 @@ window.loadPortraits = function (host, wasm) {
       }
     } finally {
       busy = false;
+      settle();
     }
   }
 
@@ -90,6 +99,7 @@ window.loadPortraits = function (host, wasm) {
     queue.push(...interrupted);
     interrupted.clear();
     pump();
+    settle();
   }
   // 页面恢复可能早于旧请求的失败回调，取消信号保证该头像重新排队。
   const suspend = () => {
@@ -99,11 +109,18 @@ window.loadPortraits = function (host, wasm) {
   document.addEventListener("visibilitychange", () => document.hidden ? suspend() : resume());
   window.addEventListener("pagehide", suspend);
   window.addEventListener("pageshow", resume);
-  return function request() {
+  function request() {
     const ptr = wasm.take_portrait_requests();
     const count = wasm.out_len() / 2;
-    if (!count) return;
+    if (!count) return request;
     queue.push(...new Uint16Array(wasm.memory.buffer, ptr, count));
     pump();
-  };
+    return request;
+  }
+  request.pending = () => busy || queue.length > 0;
+  request.whenIdle = () => new Promise((resolve) => {
+    if (!busy && !queue.length) resolve();
+    else idleWaiters.push(resolve);
+  });
+  return request;
 };

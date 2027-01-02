@@ -393,15 +393,38 @@
       h += "<tr><td>" + esc(j.name) + "</td><td>" + esc(j.group) + "</td>" + j.grades.map(function (g) { return "<td>" + gL(g) + "</td>"; }).join("") + "<td>" + j.move + "</td><td>" + j.hp + "</td><td>" + j.mp + "</td></tr>";
     });
     h += "</table>";
-    h += '<h2 class="sec-title">⑧ 金手指（可选修改器）</h2>';
-    h += '<p class="gtext">金手指是给喜欢自己改数据、做实验或想直接调人物/道具的玩家准备的可选功能，不是正常通关必需。它会严重影响游戏体验，使用前请想清楚。默认状态下游戏完全按原版规则运行，不使用金手指的存档不会写入任何金手指数据。</p>';
-    h += '<p class="gtext"><b>入口与开关：</b>设置里的「金手指入口（仅修改存档，未修改不生效）」默认关闭；打开后，未修改的存档在本阵菜单会多出「金手指」一项。首次点击会先弹出确认警告，默认停在「取消」。确认打开后，如果还没有实际改动数据，窗口顶部显示「已打开（未修改）」，按返回/Esc 关闭窗口就直接回到原版状态；只有第一次实际修改数据时，才会自动标记成「已修改（开，锁定）」，之后不能关闭，即使关闭宿主偏好，读取这个存档时入口仍会保留。</p>';
-    h += '<p class="gtext"><b>警告与存档：</b>打开金手指会严重影响游戏体验，请谨慎打开。实际修改数据后，金手指会永久锁定为开，无法关闭；修改后的存档使用新版格式，旧版本游戏无法读取（不兼容）。第一次实际修改时，会自动把打开前的当前存档备份一份，万一想恢复，可以在「读取存档」里选择「金手指开启前备份」回到开启金手指之前的状态。最近一次备份显示在最前，之前的备份列为「金手指历史备份」。</p>';
-    h += '<p class="gtext"><b>功能页：</b>① 武将：五维基础值和有效值、等级、兵种、最大 HP/MP；② 道具：任意道具/宝物增删、等级与金钱；③ 兵种：五维成长档、HP/MP 成长与移动力；④ 地形：地形效果与移动消耗（含不可通行）；⑤ 加入：把原本不能加入的人物（0..511）加入队伍，加入后可以正常出击、战斗、获得经验并升级。</p>';
+    h += '<p class="readme">规则来自游戏代码：level_up（成长 = (兵种成长 + 能力档)>>1，HP/MP 用兵种值）、base_grade（能力档 25/35/45 内值 = 显示 50/70/90）、道具使用（五维果 +1 内值，上限 50）、商店卖出（Lv3 普通装备送果）、功勋模式（胜利发奖、逐点费用与完全重算）。</p>';
+    return h;
+  }
+
+  // ----- 金手指 tab -----
+  function trainerView() {
+    var h = '<div class="kicker">金手指</div><h1 class="pt">金手指使用说明</h1>';
+    h += '<p class="sub">金手指是给喜欢自己改数据、做实验，或想直接调人物/道具的玩家准备的可选修改器，不是正常通关必需。它会严重影响游戏体验；默认状态下游戏完全按原版规则运行，不使用金手指的存档不会写入任何金手指数据。</p>';
+    h += '<h2 class="sec-title">① 怎么打开：入口在哪</h2>';
+    h += '<p class="gtext"><b>先到本阵：</b>设置里的开关只负责显示入口；人还在标题画面、剧情或战斗中是看不到的。先开局/读档，回到战斗之间的本阵（营地/作战会议）画面。</p>';
+    h += '<p class="gtext"><b>打开设置：</b>点右上角「设置」→ 顶部切到「操作」→ 找到「金手指入口（仅修改存档，未修改不生效）」→ 点「开」。开启后会弹说明框，可直接点「查看攻略」回到这一页。</p>';
+    h += '<p class="gtext"><b>打开本阵菜单：</b>回到本阵后按 Esc（手机/鼠标点右侧的「菜单」按钮）打开「本阵」菜单，列表里会多出「金手指」一项（通常在「漏掉的宝物」「出击」之后），点它。</p>';
+    h += '<p class="gtext"><b>确认警告：</b>第一次点「金手指」会先弹确认警告，默认停在「取消」。确实要用就选「确认打开」；现在退出则什么都不改。</p>';
+    h += '<p class="gtext"><b>进入修改器：</b>窗口顶部有五个页签：武将 / 道具 / 兵种 / 地形 / 加入。按要改的内容选页签，改完按 Esc 或点「返回」关闭。</p>';
+    h += '<p class="gnote">找不到入口时依次检查：① 设置里的金手指入口是否为「开」；② 当前是否在本阵（不在标题/战斗/对话中）；③ 本阵菜单是否往下翻到了「金手指」；④ 金手指只能在重新整备的本阵打开，不能在战斗中直接打开。</p>';
+    h += '<h2 class="sec-title">② 能改什么、改了什么效果</h2>';
+    h += '<table class="gtab"><tr><th>页签</th><th>能改什么</th><th>改了之后的效果</th></tr>';
+    h += '<tr><td>武将</td><td>五维（武力/统率/智力/敏捷/运气）的基础值和有效值、等级、兵种、最大 HP/MP</td><td>基础值影响有效值、能力档和成长；HP/MP 上限随修改变化。改完重新出击进入下一场战斗时生效。</td></tr>';
+    h += '<tr><td>道具</td><td>任意道具/宝物增删；库存道具等级；金钱</td><td>仓库立刻增减，可直接装备/使用/出售；金钱立刻改变。</td></tr>';
+    h += '<tr><td>兵种</td><td>五维成长档、HP/MP 成长、移动力</td><td>该兵种以后升级（及需要重算的武将）按新成长计算；移动力改变战场上的可移动步数。</td></tr>';
+    h += '<tr><td>地形</td><td>地形效果（适性百分比）、移动消耗、是否可通行</td><td>战场里该地形的命中/伤害/消耗改变，可通行状态随之改变。</td></tr>';
+    h += '<tr><td>加入</td><td>把原本不能加入的人物（人物编号 0..511）加入队伍</td><td>加入后可正常出击、战斗、获得经验并升级。</td></tr>';
+    h += '</table>';
+    h += '<p class="gnote">修改后要重新出击进入下一场战斗，人物属性、兵种成长、地形适性等改动才会在新战斗中体现；正在进行的战斗不会中途套用。</p>';
+    h += '<h2 class="sec-title">③ 怎么操作：搜索与按键</h2>';
     h += '<p class="gtext"><b>搜索：</b>点页签右侧的「搜索」，或按 /、Ctrl+F（Mac 用 ⌘F）。输入中文名称的一部分或完整编号。武将按人物编号查找，道具查左侧道具库，地形查右侧地形列表。上下键选结果，PgUp/PgDn 每次移动十项。输入法确认后再按 Enter，或点结果定位到原列表。清空恢复全部结果，返回或 Esc 退出搜索。切页后重新搜索，搜索和选中都不会修改数据。</p>';
-    h += '<p class="gtext"><b>操作：</b>鼠标/触摸直接点击页签、条目、数值行和按钮；键盘用 Tab 切换页签，武将和兵种页用上下键选字段、PgUp/PgDn 换人或兵种，左右键调整。道具页上下选道具、左右调等级、Enter 添加、E 删除选中库存、PgUp/PgDn 调金钱。地形页上下选类型、PgUp/PgDn 选地形、Enter 切换效果或消耗、左右调整。加入页上下选人、PgUp/PgDn 移动十人、Enter 加入。Esc 或「返回」关闭窗口。修改后要重新出击进入下一场战斗，人物属性、兵种成长、地形适性等改动才会在新战斗中体现。</p>';
-    h += '<p class="gnote">金手指只能在重新整备的本阵打开，不能在战斗中直接打开。未修改的原版存档仍使用旧格式（原版/功勋模式不变）；旧存档（v1..v4）读取后保持原版状态，不会被金手指自动打开。修改后的存档需要较新的游戏版本才能读取。</p>';
-    h += '<p class="readme">规则来自游戏代码：level_up（成长 = (兵种成长 + 能力档)>>1，HP/MP 用兵种值）、base_grade（能力档 25/35/45 内值 = 显示 50/70/90）、道具使用（五维果 +1 内值，上限 50）、商店卖出（Lv3 普通装备送果）、功勋模式（胜利发奖、逐点费用与完全重算）、金手指（确认打开、未修改可关闭、修改自动开并锁定、首次修改前备份、v5 快照）。</p>';
+    h += '<p class="gtext"><b>操作：</b>鼠标/触摸直接点击页签、条目、数值行和按钮；键盘用 Tab 切换页签，武将和兵种页用上下键选字段、PgUp/PgDn 换人或兵种，左右键调整。道具页上下选道具、左右调等级、Enter 添加、E 删除选中库存、PgUp/PgDn 调金钱。地形页上下选类型、PgUp/PgDn 选地形、Enter 切换效果或消耗、左右调整。加入页上下选人、PgUp/PgDn 移动十人、Enter 加入。Esc 或「返回」关闭窗口。</p>';
+    h += '<h2 class="sec-title">④ 警告、锁定与备份</h2>';
+    h += '<p class="gtext"><b>入口与开关：</b>设置里的「金手指入口（仅修改存档，未修改不生效）」默认关闭；打开后，未修改的存档在本阵菜单会多出「金手指」一项。第一次点击会先弹出确认警告，默认停在「取消」。确认打开后，如果还没有实际改动数据，窗口顶部显示「已打开（未修改）」，按返回/Esc 关闭窗口就直接回到原版状态；只有第一次实际修改数据时，才会自动标记成「已修改（开，锁定）」，之后不能关闭，即使关闭宿主偏好，读取这个存档时入口仍会保留。</p>';
+    h += '<p class="gtext"><b>存档与备份：</b>打开金手指会严重影响游戏体验，请谨慎打开。实际修改数据后，金手指会永久锁定为开，无法关闭；修改后的存档使用新版格式，旧版本游戏无法读取（不兼容）。第一次实际修改时，会自动把打开前的当前存档备份一份；想恢复时在「读取存档」里选择「金手指开启前备份」，即可回到开启金手指之前的状态。最近一次备份显示在最前，之前的备份列为「金手指历史备份」。</p>';
+    h += '<p class="gnote">未修改的原版存档仍使用旧格式（原版/功勋模式不变）；旧存档（v1..v4）读取后保持原版状态，不会被金手指自动打开。修改后的存档需要较新的游戏版本才能读取。</p>';
+    h += '<p class="readme">规则来自游戏代码：金手指（确认打开、未修改可关闭、修改自动开并锁定、首次修改前备份、v5 快照）。</p>';
     return h;
   }
 
@@ -456,7 +479,8 @@
     else if (state.tab === "stages") gView.innerHTML = stagesView();
     else if (state.tab === "items") gView.innerHTML = itemsView();
     else if (state.tab === "people") gView.innerHTML = peopleView();
-    else gView.innerHTML = growthView();
+    else if (state.tab === "growth") gView.innerHTML = growthView();
+    else gView.innerHTML = trainerView();
     fillIcons();
     var curS = byN[state.stage];
     gTop.textContent = "第 " + state.stage + " 关 · " + (curS ? curS.title : "");
@@ -479,7 +503,7 @@
     wrap.innerHTML = '<div class="mask" id="gMask"></div>' +
       '<div class="page" id="gPage">' +
       '<header class="top"><div class="toprow"><span class="brand">曹操传 · 攻略</span><span class="topstage" id="topStage"></span><button type="button" class="closebtn" id="gClose">关闭</button></div>' +
-      '<nav class="tabs" id="tabs"><button type="button" data-tab="now" class="on">当前</button><button type="button" data-tab="stages">关卡</button><button type="button" data-tab="items">宝物</button><button type="button" data-tab="people">人物</button><button type="button" data-tab="growth">成长</button></nav></header>' +
+      '<nav class="tabs" id="tabs"><button type="button" data-tab="now" class="on">当前</button><button type="button" data-tab="stages">关卡</button><button type="button" data-tab="items">宝物</button><button type="button" data-tab="people">人物</button><button type="button" data-tab="growth">成长</button><button type="button" data-tab="trainer">金手指</button></nav></header>' +
       '<main id="view"></main><div class="foot" id="foot"></div></div>' +
       '<div class="jmask" id="jMask"><div class="jpanel"><div class="jhead">兵种详情 · <span id="jWho"></span><button type="button" class="jx" id="jClose">关闭</button></div><div class="jtiers" id="jTiers"></div><div id="jBody"></div></div></div>' +
       '<button type="button" class="closefab" id="gCloseFab"><span class="x">✕</span>关闭</button>';
@@ -576,6 +600,7 @@
   }, true);
   window.Ekd5Guide = {
     open: function (host, onClose) { closeCb = onClose || null; openGuide(); return Promise.resolve(true); },
+    openAt: function (host, tab, onClose) { closeCb = onClose || null; state.tab = tab || "now"; openGuide(); return Promise.resolve(true); },
     close: closeGuide,
     isOpen: function () { return isOpen; },
     element: function () { return hostEl; }

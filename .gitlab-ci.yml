@@ -134,7 +134,7 @@ android:
   script:
     - export PATH="$CARGO_HOME/bin:$PATH"
     - echo "NDK_HOME=$NDK_HOME JAVA_HOME=$JAVA_HOME"
-    - cd shell && EKD5_SMOKE_BUILD=1 npx tauri android init --ci --skip-targets-install && node ../scripts/platform/sync-android-icons.mjs && node ../scripts/platform/patch-android-signing.mjs && EKD5_SMOKE_BUILD=1 npx tauri android build --debug --apk --target aarch64 x86_64 && cd ..
+    - cd shell && EKD5_SMOKE_BUILD=1 npx tauri android init --ci --skip-targets-install && node ../scripts/platform/sync-android-icons.mjs && EKD5_ANDROID_EPHEMERAL_KEY=1 node ../scripts/platform/patch-android-signing.mjs && EKD5_SMOKE_BUILD=1 npx tauri android build --debug --apk --target aarch64 x86_64 && cd ..
     - APK=$(find shell/src-tauri/gen/android -name '*.apk' | head -1)
     - mkdir -p dists && cp "$APK" dists/ekd5-android-debug.apk
     - unzip -l dists/ekd5-android-debug.apk | grep -q 'lib/arm64-v8a/libekd5_app_lib.so'

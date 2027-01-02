@@ -193,10 +193,7 @@ if [ "$ANDROID_OK" = "1" ]; then
     [ -n "$APK" ]
     unzip -l "$APK" | grep -q 'lib/arm64-v8a/libekd5_app_lib.so'
     if unzip -l "$APK" | grep -q 'lib/x86_64/libekd5_app_lib.so'; then echo 'APK 仍包含 x86_64 库，体积异常' >&2; exit 1; fi
-    SIG="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --min-sdk-version 23 "$APK" 2>&1)"
-    echo "$SIG" | grep -q 'Verified using v1 scheme (JAR signing): true'
-    echo "$SIG" | grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true'
-    echo "$SIG" | grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true'
+    node scripts/platform/verify-android-apk.mjs "$APK" "$ANDROID_HOME/build-tools/35.0.0/apksigner"
     "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | head -3
     node scripts/platform/android-smoke.mjs --apk "$APK" --zip "$DATA_ZIP" --label android
     cp "$APK" "$OUT_DIR/手机安装包/$NAME-Android.apk"

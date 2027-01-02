@@ -484,6 +484,7 @@
 // iPhone 在切换应用、锁屏、通话后 AudioContext 可能停在暂停状态（interrupted，或 running 但无声）
 // → 回到画面后的首次触摸时重新创建（已解码的声音缓冲区照常使用）
   let ctxStale = false;
+  let portraitWait = false, redrawOnly = false;
 // 关闭屏幕或切到其他应用时停止音乐与视频，返回后继续
   const onHide = () => {
     ctxStale = true;
@@ -497,8 +498,22 @@
     last = performance.now();
     applyOrient();
     if (!cover.hidden && started) {
-      present(readFrame());
+      const img = readFrame();
       requestPortraits();
+      if (!portraitWait) {
+        if (requestPortraits.pending()) {
+          portraitWait = true;
+          acc = 0;
+          requestPortraits.whenIdle().then(() => {
+            portraitWait = false;
+            redrawOnly = true;
+            last = performance.now();
+            acc = 0;
+          });
+        } else {
+          present(img);
+        }
+      }
     }
     if (actx && actx.state !== "closed") actx.resume().then(() => bgmStart()).catch(() => {});
     const mv = document.getElementById("movie");
@@ -983,10 +998,22 @@
       set: (v) => { turnAutoSave = v === "1"; try { w.set_turn_autosave(turnAutoSave ? 1 : 0); } catch (_) {} } },
     { id: "meritMode", group: "play", label: "功勋模式（新游戏）", kind: "segments", key: "ekd5-merit-mode",
       options: [["1", "开"], ["0", "关"]], get: () => (meritMode ? "1" : "0"),
-      set: (v) => { meritMode = v === "1"; try { w.set_merit_mode_pref(meritMode ? 1 : 0); } catch (_) {} } },
+      set: (v) => {
+        const on = v === "1";
+        const turnedOn = on && !meritMode;
+        meritMode = on;
+        try { w.set_merit_mode_pref(meritMode ? 1 : 0); } catch (_) {}
+        if (turnedOn) setTimeout(showMeritOnboarding, 0);
+      } },
     { id: "trainerPref", group: "play", label: "金手指入口（仅修改存档，未修改不生效）", kind: "segments", key: "ekd5-trainer",
       options: [["1", "开"], ["0", "关"]], get: () => (trainerPref ? "1" : "0"),
-      set: (v) => { trainerPref = v === "1"; try { w.set_trainer_pref(trainerPref ? 1 : 0); } catch (_) {} } },
+      set: (v) => {
+        const on = v === "1";
+        const turnedOn = on && !trainerPref;
+        trainerPref = on;
+        try { w.set_trainer_pref(trainerPref ? 1 : 0); } catch (_) {}
+        if (turnedOn) setTimeout(showTrainerOnboarding, 0);
+      } },
     { id: "speedReset", group: "play", kind: "action", label: () => `当前速度：×${speed}`, actionText: "重置为 ×1",
       disabled: () => speed === 1,
       run: () => { speed = 1; autoNext = 0; autoWaiting = false; showSpeed(); try { store.set("ekd5-speed", "1"); } catch (_) {} refreshSettingsValues(); } },
@@ -1635,6 +1662,35 @@
   confirmOk.addEventListener("click", () => finishConfirm(true));
   confirmCancel.addEventListener("click", () => finishConfirm(false));
   confirmOverlay.addEventListener("pointerdown", (e) => { if (e.target === confirmOverlay) finishConfirm(false); });
+  function openGuideTab(tab) {
+    if (sndOpen) openSnd(false);
+    if (guideOpen) return;
+    guideOpen = true;
+    refreshPause();
+    window.Ekd5Guide.openAt(host, tab, () => { guideOpen = false; refreshPause(); restoreFocus(); });
+  }
+  function showMeritOnboarding() {
+    askConfirm([
+      "功勋模式已开启（只对之后新开的游戏生效，旧存档不受影响）",
+      "",
+      "是什么：战斗胜利获得全队共享的“功勋”，可在本阵手动给武将加能力，是吃果之外的新养成方式。",
+      "功勋怎么来：每次战斗胜利结算一次（失败、撤退、超时不发）。",
+      "入口在哪：进入本阵后按 Esc（手机点右侧「菜单」按钮）打开本阵菜单，选择「功勋分配」。",
+      "怎么加：选武将 → 选能力（武力/统率/智力/敏捷/运气）→ 用「+1 / +5 / 下一档 / 最大可用」加点 → 点「确定」提交。点「返回」不提交不扣功勋；「重置本武将」会返还已投入的功勋。",
+      "规则：1 个内部能力点 = 面板 +2，基础值最高 50（面板 100），越加越贵。",
+    ].join("\n"), { okText: "查看攻略", cancelText: "知道了" }).then((ok) => { if (ok) openGuideTab("growth"); });
+  }
+  function showTrainerOnboarding() {
+    askConfirm([
+      "金手指入口已开启（只负责在本阵显示入口，未修改时存档仍按原版运行）",
+      "",
+      "入口在哪：进入本阵（战斗之间的营地/作战会议）后，按 Esc（手机点右侧「菜单」按钮）打开本阵菜单，菜单里会出现「金手指」。",
+      "怎么打开：点「金手指」→ 首次会弹出确认警告（默认停在「取消」）→ 要用就选「确认打开」。",
+      "能改什么：武将五维/等级/兵种/HP/MP、道具/宝物与金钱、兵种成长与移动、地形效果与消耗、把原本不能加入的人物加入队伍。",
+      "改了会怎样：关闭窗口后，重新出击进入下一场战斗生效。首次实际修改前会自动备份当前存档；修改后金手指锁定为开，存档变为新版格式（旧版本游戏不能读）。",
+      "没修改就关闭：窗口显示「已打开（未修改）」时退出，什么都不改。",
+    ].join("\n"), { okText: "查看攻略", cancelText: "知道了" }).then((ok) => { if (ok) openGuideTab("trainer"); });
+  }
   function renderKeys() {
     keysBody.replaceChildren();
     for (const grp of ACTION_GROUPS) {
@@ -2890,13 +2946,29 @@
   }
   function frameOnce(now) {
     updateBarState();
-    if (cover.hidden && started && !document.hidden && !paused && !modalOpen() && !trainerBackupBusy) {
-      acc += Math.min(250, now - last);
-      while (acc >= TICK_MS / speed && !trainerDialog.open && !trainerBackupBusy) { step(); acc -= TICK_MS / speed; }
-      if (w.set_ui_time) w.set_ui_time(now);
+    if (cover.hidden && started && !document.hidden && !paused && !modalOpen() && !trainerBackupBusy && !portraitWait) {
+      if (!redrawOnly) {
+        acc += Math.min(250, now - last);
+        while (acc >= TICK_MS / speed && !trainerDialog.open && !trainerBackupBusy) { step(); acc -= TICK_MS / speed; }
+        if (w.set_ui_time) w.set_ui_time(now);
+      }
+      redrawOnly = false;
       const img = readFrame();
-      present(img);
       requestPortraits();
+      // 高清头像还在读取时先不显示这一帧（画布保留上一帧），全部读完后再整帧重绘，
+      // 避免先露出原版低清头像、再跳到高清头像的闪烁。
+      if (requestPortraits.pending()) {
+        portraitWait = true;
+        acc = 0;
+        requestPortraits.whenIdle().then(() => {
+          portraitWait = false;
+          redrawOnly = true;
+          last = performance.now();
+          acc = 0;
+        });
+        return true;
+      }
+      present(img);
 // 浏览器在首次触摸前无法发声 → 期间仅显示小提示
       if (loading > 0) {
         if (!loadSince) loadSince = performance.now();

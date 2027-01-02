@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { verifyAndroidApk } from "./android-signing.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const isWin = process.platform === "win32";
@@ -523,11 +524,8 @@ function taskAndroid() {
   if (!entries.includes("lib/arm64-v8a/libekd5_app_lib.so")) fail("APK 缺少 arm64-v8a 原生库");
   if (entries.includes("lib/x86_64/libekd5_app_lib.so")) fail("发布 APK 仍包含 x86_64 库，体积异常");
   const apksigner = path.join(tc.buildTools, isWin ? "apksigner.bat" : "apksigner");
-  const sigR = spawnSync(apksigner, ["verify", "--verbose", "--min-sdk-version", "23", finalApk], { encoding: "utf8", env, shell: isWin });
-  const sig = String(sigR.stdout || "") + String(sigR.stderr || "");
-  for (const scheme of ["v1 scheme (JAR signing)", "v2 scheme (APK Signature Scheme v2)", "v3 scheme (APK Signature Scheme v3)"]) {
-    if (!sig.includes("Verified using " + scheme + ": true")) fail("APK 签名校验失败（缺少 " + scheme + "）：\n" + sig);
-  }
+  const sig = verifyAndroidApk(finalApk, apksigner, env);
+  if (!sig.ok) fail(sig.error);
   const aapt = path.join(tc.buildTools, isWin ? "aapt.exe" : "aapt");
   const badging = spawnSync(aapt, ["dump", "badging", finalApk], { encoding: "utf8", env, shell: isWin });
   console.log(String(badging.stdout || "").split(/\r?\n/).slice(0, 3).join("\n"));

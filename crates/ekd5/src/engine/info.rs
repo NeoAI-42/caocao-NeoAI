@@ -202,9 +202,16 @@ impl<A: Assets> Engine<A> {
             if tap || inp.alt || inp.pressed & key::CANCEL != 0 {
                 ui.hint = false;
                 self.hint_seen(HINT_INFO);
+                // 点在武将信息窗口内的标签/按钮上时，关闭说明后继续处理这次点击，
+                // 避免第一次点标签只关说明、看起来要连点好几次才切换。
+                if !((inp.tap || inp.alt) && inp.mouse.is_some_and(|m| inside(m, WIN))) {
+                    self.info_ui = Some(ui);
+                    return;
+                }
+            } else {
+                self.info_ui = Some(ui);
+                return;
             }
-            self.info_ui = Some(ui);
-            return;
         }
         if ui.item.is_some() {
             if tap || inp.alt || inp.pressed & key::CANCEL != 0 {

@@ -439,6 +439,10 @@ async function main() {
     need(growthTab, '攻略浮层找不到成长页签');
     const meritGuide = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const v = sh && sh.getElementById('view'); return !!(v && v.textContent.includes('功勋模式')); }), 5000);
     need(meritGuide, '攻略成长页缺少功勋模式说明');
+    const trainerTab = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.querySelector('#tabs button[data-tab="trainer"]'); if (!b) return false; b.click(); return true; });
+    need(trainerTab, '攻略浮层找不到金手指页签');
+    const trainerGuide = await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const v = sh && sh.getElementById('view'); return !!(v && v.textContent.includes('入口在哪') && v.textContent.includes('能改什么') && v.textContent.includes('怎么打开')); }), 5000);
+    need(trainerGuide, '攻略金手指页缺少入口或用法说明');
     const closed = await ev(() => { const r = document.getElementById('ekd5GuideRoot'); const sh = r && r.shadowRoot; const b = sh && sh.getElementById('gClose'); if (!b) return false; b.click(); return true; });
     need(closed, '找不到攻略浮层关闭按钮');
     need(await waitFor(async () => await ev(() => { const r = document.getElementById('ekd5GuideRoot'); return !r || getComputedStyle(r).display === 'none'; }), 3000), '攻略浮层未关闭');
@@ -667,8 +671,20 @@ async function main() {
     await toggle('sound', 'sndSfx', '0', 'ekd5-sfx'); await toggle('sound', 'sndSfx', '1', 'ekd5-sfx');
     await toggle('play', 'autoDialog', 'off', 'ekd5-autodialog'); await toggle('play', 'autoDialog', '1', 'ekd5-autodialog');
     await toggle('play', 'turnAutoSave', '0', 'ekd5-turn-autosave'); await toggle('play', 'turnAutoSave', '1', 'ekd5-turn-autosave');
-    await toggle('play', 'meritMode', '1', 'ekd5-merit-mode'); await toggle('play', 'meritMode', '0', 'ekd5-merit-mode');
-    await toggle('play', 'trainerPref', '1', 'ekd5-trainer'); await toggle('play', 'trainerPref', '0', 'ekd5-trainer');
+    await toggle('play', 'meritMode', '1', 'ekd5-merit-mode');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display !== 'none'), 2000), '开启功勋模式未弹出说明');
+    const meritPopup = await ev(() => document.getElementById('confirmText').textContent);
+    need(meritPopup.includes('功勋分配') && meritPopup.includes('入口在哪') && (await ev(() => document.getElementById('confirmOk').textContent)) === '查看攻略', '功勋模式说明弹窗缺少入口或攻略入口');
+    await domClick('#confirmCancel');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display === 'none'), 2000), '功勋模式说明弹窗未关闭');
+    await toggle('play', 'meritMode', '0', 'ekd5-merit-mode');
+    await toggle('play', 'trainerPref', '1', 'ekd5-trainer');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display !== 'none'), 2000), '开启金手指入口未弹出说明');
+    const trainerPopup = await ev(() => document.getElementById('confirmText').textContent);
+    need(trainerPopup.includes('入口在哪') && trainerPopup.includes('本阵') && (await ev(() => document.getElementById('confirmOk').textContent)) === '查看攻略', '金手指入口说明弹窗缺少入口或攻略入口');
+    await domClick('#confirmCancel');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display === 'none'), 2000), '金手指入口说明弹窗未关闭');
+    await toggle('play', 'trainerPref', '0', 'ekd5-trainer');
     const stages = await ev(() => [1, 2, 3, 4, 5].map((v) => window.EKD5SaveIO.parseMeta(v + ';64;;;').stage));
     need(stages.every((s) => s === 64), '阶段存档 v1–v5 元数据识别失败: ' + JSON.stringify(stages));
     const trainerMeta = await ev(() => {
@@ -994,8 +1010,19 @@ async function main() {
     need(await waitFor(panel), '本阵菜单未显示');
     await clickCanvas(300 / 640, 334 / 480);
     await sleep(350);
-    await page.keyboard.press('Escape');
-    await sleep(150);
+    // 首次打开有说明浮层：第一次点“装备”标签应同时关闭说明并切到装备页；
+    // 再点同一标签不应再变化（否则说明被吞了一次点击，用户会感觉要点很多次）。
+    const infoStart = await sig();
+    await clickCanvas(438 / 640, 87 / 480);
+    await sleep(250);
+    const equipTab1 = await sig();
+    await clickCanvas(438 / 640, 87 / 480);
+    await sleep(250);
+    const equipTab2 = await sig();
+    need(diff(infoStart, equipTab1) > 1, '武将信息首次点击装备标签未切换');
+    need(diff(equipTab1, equipTab2) < 1, '武将信息装备标签第二次点击仍在变化（第一次点击可能只关闭了说明）');
+    await clickCanvas(334 / 640, 87 / 480);
+    await sleep(200);
     await shot('09-info');
     await canvasFillsStage('情报舞台边缘');
     await background('情报', [[60,125,185,60], [60,225,140,114], [300,105,245,175]], 'screen', 3);
@@ -1016,6 +1043,10 @@ async function main() {
     const prefOn = await ev(() => { const b = document.querySelector('[data-setting="trainerPref"] button[data-value="1"]'); if (!b) return false; b.click(); return true; });
     need(prefOn, '找不到金手指入口设置');
     need((await ev(() => window.EKD5_HOST.store.get('ekd5-trainer'))) === '1', '金手指入口偏好未保存');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display !== 'none'), 2000), '开启金手指入口未弹出说明');
+    need(await ev(() => { const t = document.getElementById('confirmText').textContent; return t.includes('入口在哪') && t.includes('本阵') && document.getElementById('confirmOk').textContent === '查看攻略'; }), '金手指入口说明弹窗缺少入口或攻略入口');
+    await domClick('#confirmCancel');
+    need(await waitFor(async () => await ev(() => getComputedStyle(document.getElementById('confirmOverlay')).display === 'none'), 2000), '金手指入口说明弹窗未关闭');
     await domClick('#sndClose');
     need(await waitFor(overlayClosed, 2000), '设置面板未关闭');
 
